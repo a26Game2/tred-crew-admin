@@ -1138,6 +1138,7 @@ export function ServicesPage() {
     { title: "MÁY", dataIndex: "machines", width: 90, align: "right" as const, render: (machines: ServiceMachine[]) => machines.length },
     { title: "LƯỢT DÙNG", dataIndex: "finance", width: 110, align: "right" as const, render: (finance: ServiceFinance) => finance.usageCount },
     { title: "DOANH THU", dataIndex: "finance", width: 150, align: "right" as const, render: (finance: ServiceFinance) => vnd(finance.revenue) },
+    { title: "CHI PHÍ", dataIndex: "finance", width: 150, align: "right" as const, render: (finance: ServiceFinance) => vnd(finance.cost) },
     { title: "LỢI NHUẬN", dataIndex: "finance", width: 150, align: "right" as const, render: (finance: ServiceFinance) => <strong className={finance.profit >= 0 ? "profit-positive" : "profit-negative"}>{vnd(finance.profit)}</strong> },
     { title: "GHI CHÚ", dataIndex: "note", width: 300, render: (value?: string) => value || "—" },
     { title: "GIÁ NHẬP", dataIndex: "purchasePrice", width: 150, render: vnd },
