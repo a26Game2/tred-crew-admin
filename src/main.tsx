@@ -8,6 +8,7 @@ import './styles.css';
 import { Shell, LoginPage, PermissionRoute, Protected } from './shell';
 import { AttendancePage, AuditPage, CalendarPage, CatalogPage, ComingSoonPage, Dashboard, EmployeesPage, EquipmentDetailPage, EquipmentListPage, EventsPage, LarkPage, MaterialListPage, MonthlyAttendancePage, OfficePage, PointsPage, ServicesPage, UsersPage } from './pages';
 import { adminTheme } from './theme';
+import { GuestCheckinPage } from './guest-checkin';
 
 const allowed = (permission: string, page: React.ReactNode) => <PermissionRoute permission={permission}>{page}</PermissionRoute>;
 
@@ -25,7 +26,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="equipment/groups" element={allowed('EQUIPMENT_GROUPS_VIEW', <CatalogPage/>)}/>
           <Route path="equipment/:id" element={allowed('EQUIPMENT_VIEW', <EquipmentDetailPage/>)}/>
           <Route path="materials" element={allowed('MATERIALS_VIEW', <MaterialListPage/>)}/>
-          <Route path="events" element={allowed('EVENTS_VIEW', <EventsPage/>)}/>
+          <Route path="events" element={allowed('EVENTS_VIEW', <EventsPage/>)}/><Route path="guest-checkin" element={allowed('EVENTS_VIEW', <GuestCheckinPage/>)}/>
           <Route path="services" element={allowed('SERVICES_VIEW', <ServicesPage/>)}/>
           <Route path="services/history" element={allowed('SERVICES_VIEW', <ServicesPage/>)}/>
           <Route path="quotation" element={<Navigate to="/services?tab=requests" replace/>}/>
