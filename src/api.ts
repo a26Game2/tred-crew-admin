@@ -17,7 +17,12 @@ export async function request<T = any>(path: string, options: { method?: string;
   if (response.status === 401 && options.auth !== false && getSession()?.refreshToken) { const session = await refresh(); response = await make(session.accessToken); }
   if (options.raw && response.ok) return { success: true, data: await response.blob() as T };
   let body: any; try { body = await response.json(); } catch { throw new ApiError(`Máy chủ trả về dữ liệu không hợp lệ (${response.status}).`, response.status); }
-  if (!response.ok) throw new ApiError(body.error?.message || `Không thể thực hiện yêu cầu (${response.status}).`, response.status, body.error?.code);
+  if (!response.ok) {
+    const issue = Array.isArray(body.error?.details) ? body.error.details[0] : null;
+    const field = Array.isArray(issue?.path) ? issue.path.join('.') : '';
+    const detail = issue?.message ? `${field ? `${field}: ` : ''}${issue.message}` : '';
+    throw new ApiError(detail || body.error?.message || `Không thể thực hiện yêu cầu (${response.status}).`, response.status, body.error?.code);
+  }
   return body as Envelope<T>;
 }
 export async function login(identifier: string, password: string) { const { data } = await request<Session>('/auth/login', { method: 'POST', body: { identifier, password }, auth: false }); if (data.user.role !== 'ADMIN' && !data.user.permissions?.length) { await request('/auth/logout', { method: 'POST', body: { refreshToken: data.refreshToken }, auth: false }).catch(() => {}); throw new Error('Tài khoản chưa được cấp quyền truy cập trang quản lý.'); } saveSession(data); return data; }

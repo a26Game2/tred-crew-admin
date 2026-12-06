@@ -1169,6 +1169,7 @@ export function CalendarPage() {
 }
 
 export function EventsPage() {
+  const { message } = App.useApp();
   const location = useLocation();
   const navigate = useNavigate();
   const [page, setPage] = useState(1);
@@ -1390,11 +1391,20 @@ export function EventsPage() {
           form={form}
           layout="vertical"
           onFinish={async (v) => {
+            if (!v.startAt || !v.endAt || !v.endAt.isAfter(v.startAt)) {
+              message.error("Thời gian kết thúc phải sau thời gian bắt đầu");
+              return;
+            }
             const body = {
-              ...v,
-              serviceId: v.serviceId ?? null,
-              startAt: v.startAt?.toISOString(),
-              endAt: v.endAt?.toISOString(),
+              name: String(v.name).trim(),
+              ...(!editing && v.code?.trim() ? { code: v.code.trim() } : {}),
+              serviceId: v.serviceId == null ? null : Number(v.serviceId),
+              startAt: v.startAt.toISOString(),
+              endAt: v.endAt.toISOString(),
+              timeConfirmed: !!v.timeConfirmed,
+              location: v.location?.trim() || "",
+              description: v.description?.trim() || "",
+              ...(v.status ? { status: v.status } : {}),
             };
             if (
               await act(async () => {
@@ -2302,6 +2312,10 @@ const mapEquipmentRows = (rows: string[][]) => {
 };
 
 export function EquipmentListPage() {
+  const navigate = useNavigate();
+  const [createForm] = Form.useForm();
+  const [createOpen, setCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [search, setSearch] = useState("");
@@ -2349,6 +2363,21 @@ export function EquipmentListPage() {
     const buffer = await workbook.xlsx.writeBuffer(); const url = URL.createObjectURL(new Blob([buffer as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })); const link = document.createElement("a"); link.href = url; link.download = "mau-import-thiet-bi.xlsx"; link.click(); URL.revokeObjectURL(url);
   };
   const runImport = async () => { setImporting(true); try { const response = await request<EquipmentImportResult>("/equipment-items/import", { method: "POST", body: { rows: importRows } }); setResult(response.data); message.success(`Đã thêm ${response.data.created} thiết bị`); await equipment.load(); } catch (error) { message.error(error instanceof Error ? error.message : "Import thất bại"); } finally { setImporting(false); } };
+  const createEquipment = async (values: Row) => {
+    setCreating(true);
+    try {
+      const response = await request<EquipmentItem>("/equipment-items", { method: "POST", body: {
+        ...values,
+        name: values.name.trim(),
+        inventoryDate: values.inventoryDate ? values.inventoryDate.format("YYYY-MM-DD") : null,
+      } });
+      message.success("Đã tạo thiết bị");
+      setCreateOpen(false);
+      createForm.resetFields();
+      navigate(`/equipment/${response.data.id}`);
+    } catch (error) { message.error(error instanceof Error ? error.message : "Không thể tạo thiết bị"); }
+    finally { setCreating(false); }
+  };
   const removeSelected = () => {
     const count = selectedIds.length;
     if (!count) return;
@@ -2386,8 +2415,20 @@ export function EquipmentListPage() {
     { title: "Thao tác", key: "actions", fixed: "right" as const, width: 130, render: (_: unknown, row: EquipmentItem) => <Link to={`/equipment/${row.id}`}><Button icon={<EditOutlined/>} aria-label={`Quản lý thiết bị ${row.name}`}>Quản lý</Button></Link> },
   ];
   return <>
-    <Heading eyebrow="THIẾT BỊ / DANH SÁCH" title="Danh sách thiết bị" subtitle="Theo dõi thiết bị, tình trạng, vị trí lưu trữ và lịch kiểm kê." extra={<Space wrap><Button icon={<DownloadOutlined/>} onClick={() => void downloadTemplate()}>Tải file mẫu</Button><Button type="primary" icon={<UploadOutlined/>} onClick={() => { setImportOpen(true); setImportRows([]); setFileName(""); setResult(undefined); }}>Import thiết bị</Button></Space>}/>
+    <Heading eyebrow="THIẾT BỊ / DANH SÁCH" title="Danh sách thiết bị" subtitle="Theo dõi thiết bị, tình trạng, vị trí lưu trữ và lịch kiểm kê." extra={<Space wrap><Button type="primary" icon={<PlusOutlined/>} onClick={() => { createForm.resetFields(); setCreateOpen(true); }}>Tạo thiết bị</Button><Button icon={<DownloadOutlined/>} onClick={() => void downloadTemplate()}>Tải file mẫu</Button><Button icon={<UploadOutlined/>} onClick={() => { setImportOpen(true); setImportRows([]); setFileName(""); setResult(undefined); }}>Import thiết bị</Button></Space>}/>
     <ErrorNotice error={equipment.error}/><Panel title="Thiết bị" description={`${equipment.meta?.total ?? 0} thiết bị trong hệ thống`}><div className="equipment-filters"><Input.Search allowClear placeholder="Quét mã QR hoặc tìm tên, model, serial..." onSearch={(value) => { setSearch(value); setPage(1); setSelectedIds([]); }} style={{ width: 360 }}/><Select allowClear placeholder="Lọc theo nhóm thiết bị" value={groupId} onChange={(value) => { setGroupId(value); setPage(1); setSelectedIds([]); }} style={{ width: 240 }} options={groups.data.map((group) => ({ value: group.id, label: `${group.shortName || group.code} — ${group.name}` }))}/><Button icon={<ReloadOutlined/>} onClick={() => void equipment.load()} loading={equipment.loading}>Làm mới</Button><Button danger icon={<DeleteOutlined/>} disabled={!selectedIds.length} loading={deleting} onClick={removeSelected}>Xóa{selectedIds.length ? ` (${selectedIds.length})` : ""}</Button></div><Table rowKey="id" loading={equipment.loading} columns={columns} dataSource={equipment.data} rowSelection={{ selectedRowKeys: selectedIds, onChange: (keys) => setSelectedIds(keys.map(Number)), getCheckboxProps: () => ({ disabled: deleting }) }} scroll={{ x: 1930 }} pagination={{ current: equipment.meta?.page, pageSize: equipment.meta?.pageSize || pageSize, total: equipment.meta?.total, showSizeChanger: true, pageSizeOptions: tablePageSizeOptions, hideOnSinglePage: true, onChange: (nextPage, nextPageSize) => { setPage(nextPage); setPageSize(nextPageSize); setSelectedIds([]); } }} locale={{ emptyText: empty }}/></Panel>
+    <Modal width={720} title="Tạo thiết bị" open={createOpen} onCancel={() => !creating && setCreateOpen(false)} footer={[<Button key="cancel" disabled={creating} onClick={() => setCreateOpen(false)}>Hủy</Button>, <Button key="create" type="primary" loading={creating} onClick={() => createForm.submit()}>Tạo thiết bị</Button>]} destroyOnHidden>
+      <Form form={createForm} layout="vertical" initialValues={{ quantity: 1 }} onFinish={(values) => void createEquipment(values)}>
+        <div className="form-pair"><Form.Item name="name" label="Tên thiết bị" rules={[{ required: true, whitespace: true, message: "Nhập tên thiết bị" }]}><Input maxLength={200}/></Form.Item><Form.Item name="model" label="Loại / Model"><Input maxLength={150}/></Form.Item></div>
+        <div className="form-pair"><Form.Item name="catalogGroupId" label="Nhóm thiết bị" rules={[{ required: true, message: "Chọn nhóm thiết bị" }]}><Select showSearch optionFilterProp="label" options={groups.data.map((group) => ({ value: group.id, label: `${group.shortName || group.code} — ${group.name}` }))}/></Form.Item><Form.Item name="quantity" label="Số lượng" rules={[{ required: true }]}><InputNumber min={1} max={10000} style={{ width: "100%" }}/></Form.Item></div>
+        <div className="form-pair"><Form.Item name="serialNumber" label="Mã tài sản / Serial"><Input maxLength={150}/></Form.Item><Form.Item name="managementStatus" label="Trạng thái quản lý"><Input maxLength={100}/></Form.Item></div>
+        <div className="form-pair"><Form.Item name="storageLocation" label="Vị trí lưu trữ"><Input maxLength={200}/></Form.Item><Form.Item name="custodian" label="Người phụ trách"><Input maxLength={150}/></Form.Item></div>
+        <div className="form-pair"><Form.Item name="inventoryDate" label="Ngày kiểm kê"><DatePicker style={{ width: "100%" }} format="DD/MM/YYYY"/></Form.Item><Form.Item name="depreciationMonths" label="Khấu hao dự kiến (tháng)"><InputNumber min={1} max={240} style={{ width: "100%" }}/></Form.Item></div>
+        <Form.Item name="condition" label="Tình trạng thiết bị"><Input.TextArea rows={2} maxLength={500}/></Form.Item>
+        <Form.Item name="accessoryNotes" label="Phụ kiện / ghi chú"><Input.TextArea rows={2} maxLength={500}/></Form.Item>
+        <Form.Item name="normalizedNote" label="Ghi chú chuẩn hóa"><Input maxLength={500}/></Form.Item>
+      </Form>
+    </Modal>
     <Modal width={1000} title="Import danh sách thiết bị" open={importOpen} onCancel={() => setImportOpen(false)} footer={result ? <Button type="primary" onClick={() => setImportOpen(false)}>Đóng</Button> : [<Button key="cancel" onClick={() => setImportOpen(false)}>Hủy</Button>, <Button key="import" type="primary" disabled={!importRows.length} loading={importing} onClick={() => void runImport()}>Import {importRows.length || ""} dòng</Button>]} destroyOnHidden>
       <Upload.Dragger accept=".xlsx,.csv" maxCount={1} showUploadList={false} beforeUpload={(file) => { void parseFile(file); return false; }}><p className="ant-upload-drag-icon"><InboxOutlined/></p><p className="ant-upload-text">Chọn hoặc kéo file Excel/CSV vào đây</p><p className="ant-upload-hint">Dùng file mẫu để đảm bảo đúng 12 cột. Tối đa 1.000 dòng/lần.</p></Upload.Dragger>
       {fileName && <div className="import-file-summary"><strong>{fileName}</strong><span>{importRows.length} dòng hợp lệ để gửi</span></div>}
