@@ -1640,13 +1640,9 @@ export function AttendancePage() {
       title: "ẢNH",
       render: (_: any, r: Row) => (
         <Space>
-          <Button size="small" onClick={() => view(r.id, "check-in")}>
-            Check-in
-          </Button>
+          {r.checkInPhotoMime ? <Button size="small" onClick={() => view(r.id, "check-in")}>Check-in</Button> : <Tag color="default">Check-in: Chưa có ảnh</Tag>}
           {r.checkOutAt && (
-            <Button size="small" onClick={() => view(r.id, "check-out")}>
-              Check-out
-            </Button>
+            r.checkOutPhotoMime ? <Button size="small" onClick={() => view(r.id, "check-out")}>Check-out</Button> : <Tag color="default">Check-out: Chưa có ảnh</Tag>
           )}
         </Space>
       ),
@@ -2541,7 +2537,7 @@ export function EquipmentDetailPage() {
         </Form>
       </Panel>
       <div className="equipment-detail-side">
-        <Panel title="Hình ảnh thiết bị" description={`${item.images.length} ảnh đã lưu`} extra={<Upload multiple accept="image/jpeg,image/png,image/webp" showUploadList={false} customRequest={({ file, onSuccess, onError }) => { setUploading((value) => value + 1); void uploadPhoto(file as File).then(async () => { onSuccess?.({}); message.success(`Đã tải lên ${(file as File).name}`); await equipment.load(); }).catch((error) => { onError?.(error as Error); message.error(error instanceof Error ? error.message : "Không thể tải ảnh"); }).finally(() => setUploading((value) => value - 1)); }}><Button icon={<UploadOutlined/>} loading={uploading > 0}>Thêm ảnh</Button></Upload>}>
+        <Panel title="Hình ảnh thiết bị" description={`${item.images.length} ảnh đã lưu`} extra={<Upload multiple accept="image/jpeg,image/png,image/webp,image/heif,image/heic,.heif,.heic" showUploadList={false} customRequest={({ file, onSuccess, onError }) => { setUploading((value) => value + 1); void uploadPhoto(file as File).then(async () => { onSuccess?.({}); message.success(`Đã tải lên ${(file as File).name}`); await equipment.load(); }).catch((error) => { onError?.(error as Error); message.error(error instanceof Error ? error.message : "Không thể tải ảnh"); }).finally(() => setUploading((value) => value - 1)); }}><Button icon={<UploadOutlined/>} loading={uploading > 0}>Thêm ảnh</Button></Upload>}>
           {item.images.length ? <div className="equipment-photo-grid">{item.images.map((photo) => <EquipmentPhotoCard key={photo.id} equipmentId={item.id} photo={photo} onDelete={() => void removePhoto(photo.id)}/>)}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có ảnh thiết bị"/>}
         </Panel>
         <Panel title="Lịch sử ghi chú" description="Ghi chú mới được lưu thành từng mốc thời gian.">
