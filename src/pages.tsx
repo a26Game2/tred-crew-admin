@@ -2309,6 +2309,9 @@ const mapEquipmentRows = (rows: string[][]) => {
 
 export function EquipmentListPage() {
   const navigate = useNavigate();
+  const session = getSession();
+  const canManageEquipment = session?.user.role === "ADMIN" || Boolean(session?.user.permissions?.includes("EQUIPMENT_VIEW"));
+  const canDeleteEquipment = session?.user.role === "ADMIN";
   const [createForm] = Form.useForm();
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -2411,8 +2414,8 @@ export function EquipmentListPage() {
     { title: "Thao tác", key: "actions", fixed: "right" as const, width: 130, render: (_: unknown, row: EquipmentItem) => <Link to={`/equipment/${row.id}`}><Button icon={<EditOutlined/>} aria-label={`Quản lý thiết bị ${row.name}`}>Quản lý</Button></Link> },
   ];
   return <>
-    <Heading eyebrow="THIẾT BỊ / DANH SÁCH" title="Danh sách thiết bị" subtitle="Theo dõi thiết bị, tình trạng, vị trí lưu trữ và lịch kiểm kê." extra={<Space wrap><Button type="primary" icon={<PlusOutlined/>} onClick={() => { createForm.resetFields(); setCreateOpen(true); }}>Tạo thiết bị</Button><Button icon={<DownloadOutlined/>} onClick={() => void downloadTemplate()}>Tải file mẫu</Button><Button icon={<UploadOutlined/>} onClick={() => { setImportOpen(true); setImportRows([]); setFileName(""); setResult(undefined); }}>Import thiết bị</Button></Space>}/>
-    <ErrorNotice error={equipment.error}/><Panel title="Thiết bị" description={`${equipment.meta?.total ?? 0} thiết bị trong hệ thống`}><div className="equipment-filters"><Input.Search allowClear placeholder="Quét mã QR hoặc tìm tên, model, serial..." onSearch={(value) => { setSearch(value); setPage(1); setSelectedIds([]); }} style={{ width: 360 }}/><Select allowClear placeholder="Lọc theo nhóm thiết bị" value={groupId} onChange={(value) => { setGroupId(value); setPage(1); setSelectedIds([]); }} style={{ width: 240 }} options={groups.data.map((group) => ({ value: group.id, label: `${group.shortName || group.code} — ${group.name}` }))}/><Button icon={<ReloadOutlined/>} onClick={() => void equipment.load()} loading={equipment.loading}>Làm mới</Button><Button danger icon={<DeleteOutlined/>} disabled={!selectedIds.length} loading={deleting} onClick={removeSelected}>Xóa{selectedIds.length ? ` (${selectedIds.length})` : ""}</Button></div><Table rowKey="id" loading={equipment.loading} columns={columns} dataSource={equipment.data} rowSelection={{ selectedRowKeys: selectedIds, onChange: (keys) => setSelectedIds(keys.map(Number)), getCheckboxProps: () => ({ disabled: deleting }) }} scroll={{ x: 1930 }} pagination={{ current: equipment.meta?.page, pageSize: equipment.meta?.pageSize || pageSize, total: equipment.meta?.total, showSizeChanger: true, pageSizeOptions: tablePageSizeOptions, hideOnSinglePage: true, onChange: (nextPage, nextPageSize) => { setPage(nextPage); setPageSize(nextPageSize); setSelectedIds([]); } }} locale={{ emptyText: empty }}/></Panel>
+    <Heading eyebrow="THIẾT BỊ / DANH SÁCH" title="Danh sách thiết bị" subtitle="Theo dõi thiết bị, tình trạng, vị trí lưu trữ và lịch kiểm kê." extra={<Space wrap>{canManageEquipment && <Button type="primary" icon={<PlusOutlined/>} onClick={() => { createForm.resetFields(); setCreateOpen(true); }}>Tạo thiết bị</Button>}<Button icon={<DownloadOutlined/>} onClick={() => void downloadTemplate()}>Tải file mẫu</Button>{canManageEquipment && <Button icon={<UploadOutlined/>} onClick={() => { setImportOpen(true); setImportRows([]); setFileName(""); setResult(undefined); }}>Import thiết bị</Button>}</Space>}/>
+    <ErrorNotice error={equipment.error}/><Panel title="Thiết bị" description={`${equipment.meta?.total ?? 0} thiết bị trong hệ thống`}><div className="equipment-filters"><Input.Search allowClear placeholder="Quét mã QR hoặc tìm tên, model, serial..." onSearch={(value) => { setSearch(value); setPage(1); setSelectedIds([]); }} style={{ width: 360 }}/><Select allowClear placeholder="Lọc theo nhóm thiết bị" value={groupId} onChange={(value) => { setGroupId(value); setPage(1); setSelectedIds([]); }} style={{ width: 240 }} options={groups.data.map((group) => ({ value: group.id, label: `${group.shortName || group.code} — ${group.name}` }))}/><Button icon={<ReloadOutlined/>} onClick={() => void equipment.load()} loading={equipment.loading}>Làm mới</Button>{canDeleteEquipment && <Button danger icon={<DeleteOutlined/>} disabled={!selectedIds.length} loading={deleting} onClick={removeSelected}>Xóa{selectedIds.length ? ` (${selectedIds.length})` : ""}</Button>}</div><Table rowKey="id" loading={equipment.loading} columns={columns} dataSource={equipment.data} rowSelection={canDeleteEquipment ? { selectedRowKeys: selectedIds, onChange: (keys) => setSelectedIds(keys.map(Number)), getCheckboxProps: () => ({ disabled: deleting }) } : undefined} scroll={{ x: 1930 }} pagination={{ current: equipment.meta?.page, pageSize: equipment.meta?.pageSize || pageSize, total: equipment.meta?.total, showSizeChanger: true, pageSizeOptions: tablePageSizeOptions, hideOnSinglePage: true, onChange: (nextPage, nextPageSize) => { setPage(nextPage); setPageSize(nextPageSize); setSelectedIds([]); } }} locale={{ emptyText: empty }}/></Panel>
     <Modal width={720} title="Tạo thiết bị" open={createOpen} onCancel={() => !creating && setCreateOpen(false)} footer={[<Button key="cancel" disabled={creating} onClick={() => setCreateOpen(false)}>Hủy</Button>, <Button key="create" type="primary" loading={creating} onClick={() => createForm.submit()}>Tạo thiết bị</Button>]} destroyOnHidden>
       <Form form={createForm} layout="vertical" initialValues={{ quantity: 1 }} onFinish={(values) => void createEquipment(values)}>
         <div className="form-pair"><Form.Item name="name" label="Tên thiết bị" rules={[{ required: true, whitespace: true, message: "Nhập tên thiết bị" }]}><Input maxLength={200}/></Form.Item><Form.Item name="model" label="Loại / Model"><Input maxLength={150}/></Form.Item></div>
@@ -2461,21 +2464,23 @@ type EquipmentPhoto = { id: string; fileName?: string; mimeType: string; created
 type EquipmentNote = { id: string; content: string; createdAt: string; createdBy: { id: string; fullName: string } };
 type EquipmentDetail = EquipmentItem & { images: EquipmentPhoto[]; notes: EquipmentNote[] };
 
-function EquipmentPhotoCard({ equipmentId, photo, onDelete }: { equipmentId: number; photo: EquipmentPhoto; onDelete: () => void }) {
+function EquipmentPhotoCard({ equipmentId, photo, onDelete }: { equipmentId: number; photo: EquipmentPhoto; onDelete?: () => void }) {
   const [source, setSource] = useState("");
+  const previewable = !["image/heif", "image/heic"].includes(photo.mimeType);
   useEffect(() => {
     let active = true;
     let objectUrl = "";
+    if (!previewable) return undefined;
     void request<Blob>(`/equipment-items/${equipmentId}/images/${photo.id}`, { raw: true }).then((response) => {
       if (!active) return;
       objectUrl = URL.createObjectURL(response.data);
       setSource(objectUrl);
     }).catch(() => setSource(""));
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [equipmentId, photo.id]);
+  }, [equipmentId, photo.id, previewable]);
   return <figure className="equipment-photo-card">
-    {source ? <img src={source} alt={photo.fileName || "Ảnh thiết bị"}/> : <div className="equipment-photo-loading"><FileImageOutlined/></div>}
-    <figcaption><span title={photo.fileName}><strong>{photo.fileName || "Ảnh thiết bị"}</strong><small>Tải lên: {date(photo.createdAt)}</small></span><Popconfirm title="Xóa ảnh này?" okText="Xóa" cancelText="Hủy" okButtonProps={{ danger: true }} onConfirm={onDelete}><Button type="text" danger aria-label="Xóa ảnh" icon={<DeleteOutlined/>}/></Popconfirm></figcaption>
+    {source ? <img src={source} alt={photo.fileName || "Ảnh thiết bị"} onError={() => setSource("")}/> : <div className="equipment-photo-loading"><FileImageOutlined/><span>{previewable ? "Không xem trước được ảnh" : "HEIF/HEIC · đã lưu"}</span></div>}
+    <figcaption><span title={photo.fileName}><strong>{photo.fileName || "Ảnh thiết bị"}</strong><small>Tải lên: {date(photo.createdAt)}</small></span>{onDelete && <Popconfirm title="Xóa ảnh này?" okText="Xóa" cancelText="Hủy" okButtonProps={{ danger: true }} onConfirm={onDelete}><Button type="text" danger aria-label="Xóa ảnh" icon={<DeleteOutlined/>}/></Popconfirm>}</figcaption>
   </figure>;
 }
 
@@ -2492,6 +2497,9 @@ export function EquipmentDetailPage() {
   const [note, setNote] = useState("");
   const [addingNote, setAddingNote] = useState(false);
   const { message } = App.useApp();
+  const session = getSession();
+  const canManageEquipment = session?.user.role === "ADMIN" || Boolean(session?.user.permissions?.includes("EQUIPMENT_VIEW"));
+  const canDeleteEquipment = session?.user.role === "ADMIN";
   useEffect(() => {
     const item = equipment.data;
     if (!item) return;
@@ -2524,8 +2532,8 @@ export function EquipmentDetailPage() {
     <Heading eyebrow="THIẾT BỊ / CHI TIẾT" title={item?.name || "Chi tiết thiết bị"} subtitle="Cập nhật thông tin, hình ảnh và theo dõi lịch sử tình trạng thiết bị." extra={<Link to="/equipment"><Button icon={<ArrowLeftOutlined/>}>Danh sách thiết bị</Button></Link>}/>
     <ErrorNotice error={equipment.error}/>
     {equipment.loading && !item ? <div className="equipment-detail-loading"><Spin/></div> : item ? <div className="equipment-detail-layout">
-      <Panel title="Thông tin thiết bị" description="Chỉnh sửa thông số và thông tin quản lý." extra={<Button type="primary" icon={<SaveOutlined/>} loading={saving} onClick={() => form.submit()}>Lưu thay đổi</Button>}>
-        <Form form={form} layout="vertical" onFinish={(values) => void save(values)}>
+      <Panel title="Thông tin thiết bị" description="Chỉnh sửa thông số và thông tin quản lý." extra={canManageEquipment && <Button type="primary" icon={<SaveOutlined/>} loading={saving} onClick={() => form.submit()}>Lưu thay đổi</Button>}>
+        <Form form={form} layout="vertical" disabled={!canManageEquipment} onFinish={(values) => void save(values)}>
           <div className="form-pair"><Form.Item name="name" label="Tên thiết bị" rules={[{ required: true, message: "Nhập tên thiết bị" }]}><Input maxLength={200}/></Form.Item><Form.Item name="model" label="Loại / Model"><Input maxLength={150}/></Form.Item></div>
           <div className="form-pair"><Form.Item name="catalogGroupId" label="Nhóm thiết bị" rules={[{ required: true }]}><Select options={groups.data.map((group) => ({ value: group.id, label: `${group.shortName || group.code} — ${group.name}` }))}/></Form.Item><Form.Item name="quantity" label="Số lượng" rules={[{ required: true }]}><InputNumber min={1} max={10000} style={{ width: "100%" }}/></Form.Item></div>
           <div className="form-pair"><Form.Item name="serialNumber" label="Mã tài sản / Serial"><Input maxLength={150}/></Form.Item><Form.Item name="managementStatus" label="Trạng thái quản lý"><Input maxLength={100}/></Form.Item></div>
@@ -2537,11 +2545,11 @@ export function EquipmentDetailPage() {
         </Form>
       </Panel>
       <div className="equipment-detail-side">
-        <Panel title="Hình ảnh thiết bị" description={`${item.images.length} ảnh đã lưu`} extra={<Upload multiple accept="image/jpeg,image/png,image/webp,image/heif,image/heic,.heif,.heic" showUploadList={false} customRequest={({ file, onSuccess, onError }) => { setUploading((value) => value + 1); void uploadPhoto(file as File).then(async () => { onSuccess?.({}); message.success(`Đã tải lên ${(file as File).name}`); await equipment.load(); }).catch((error) => { onError?.(error as Error); message.error(error instanceof Error ? error.message : "Không thể tải ảnh"); }).finally(() => setUploading((value) => value - 1)); }}><Button icon={<UploadOutlined/>} loading={uploading > 0}>Thêm ảnh</Button></Upload>}>
-          {item.images.length ? <div className="equipment-photo-grid">{item.images.map((photo) => <EquipmentPhotoCard key={photo.id} equipmentId={item.id} photo={photo} onDelete={() => void removePhoto(photo.id)}/>)}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có ảnh thiết bị"/>}
+        <Panel title="Hình ảnh thiết bị" description={`${item.images.length} ảnh đã lưu`} extra={canManageEquipment && <Upload multiple accept="image/jpeg,image/png,image/webp,image/heif,image/heic,.heif,.heic" showUploadList={false} customRequest={({ file, onSuccess, onError }) => { setUploading((value) => value + 1); void uploadPhoto(file as File).then(async () => { onSuccess?.({}); message.success(`Đã tải lên ${(file as File).name}`); await equipment.load(); }).catch((error) => { onError?.(error as Error); message.error(error instanceof Error ? error.message : "Không thể tải ảnh"); }).finally(() => setUploading((value) => value - 1)); }}><Button icon={<UploadOutlined/>} loading={uploading > 0}>Thêm ảnh</Button></Upload>}>
+          {item.images.length ? <div className="equipment-photo-grid">{item.images.map((photo) => <EquipmentPhotoCard key={photo.id} equipmentId={item.id} photo={photo} onDelete={canDeleteEquipment ? () => void removePhoto(photo.id) : undefined}/>)}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có ảnh thiết bị"/>}
         </Panel>
         <Panel title="Lịch sử ghi chú" description="Ghi chú mới được lưu thành từng mốc thời gian.">
-          <div className="equipment-note-compose"><Input.TextArea value={note} onChange={(event) => setNote(event.target.value)} rows={3} maxLength={2000} showCount placeholder="Thiết bị đang gặp vấn đề gì?"/><Button type="primary" disabled={!note.trim()} loading={addingNote} onClick={() => void addNote()}>Thêm ghi chú</Button></div>
+          {canManageEquipment && <div className="equipment-note-compose"><Input.TextArea value={note} onChange={(event) => setNote(event.target.value)} rows={3} maxLength={2000} showCount placeholder="Thiết bị đang gặp vấn đề gì?"/><Button type="primary" disabled={!note.trim()} loading={addingNote} onClick={() => void addNote()}>Thêm ghi chú</Button></div>}
           {item.notes.length ? <div className="equipment-note-timeline">{item.notes.map((entry) => <article key={entry.id}><i/><div><header><strong>{entry.createdBy.fullName}</strong><time>{date(entry.createdAt)}</time></header><p>{entry.content}</p></div></article>)}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có lịch sử ghi chú"/>}
         </Panel>
       </div>
