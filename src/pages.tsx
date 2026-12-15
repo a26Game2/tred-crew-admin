@@ -2507,7 +2507,6 @@ export function EquipmentDetailPage() {
     finally { setSaving(false); }
   };
   const uploadPhoto = async (file: File) => {
-    if (file.size > 3_000_000) throw new Error(`${file.name} vượt quá 3 MB`);
     const dataUrl = await fileAsDataUrl(file);
     await request(`/equipment-items/${equipmentId}/images`, { method: "POST", body: { fileName: file.name, dataUrl } });
   };
