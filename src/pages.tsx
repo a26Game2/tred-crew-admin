@@ -92,6 +92,23 @@ function EmployeeBadgeStrip({ badges }: { badges: Row[] }) {
   </div>;
 }
 const date = (v?: string) => (v ? dayjs(v).format("DD/MM/YYYY HH:mm") : "—");
+const BREAK_MINUTES = 90;
+const workDurationMinutes = (checkInAt?: string, checkOutAt?: string | null) => {
+  if (!checkInAt || !checkOutAt) return 0;
+  if (dayjs(checkInAt).format("YYYY-MM-DD") !== dayjs(checkOutAt).format("YYYY-MM-DD")) return 0;
+  return Math.max(0, dayjs(checkOutAt).diff(dayjs(checkInAt), "minute") - BREAK_MINUTES);
+};
+const formatWorkDuration = (minutes: number) => `${Math.floor(minutes / 60)}g ${minutes % 60}p`;
+const excelWorkDuration = (checkInAt?: string, checkOutAt?: string | null) => {
+  if (!checkInAt || !checkOutAt) return null;
+  if (dayjs(checkInAt).format("YYYY-MM-DD") !== dayjs(checkOutAt).format("YYYY-MM-DD")) return null;
+  return workDurationMinutes(checkInAt, checkOutAt) / (24 * 60);
+};
+const attendanceDuration = (checkInAt?: string, checkOutAt?: string | null) => {
+  if (!checkOutAt) return "Chưa checkout";
+  if (dayjs(checkInAt).format("YYYY-MM-DD") !== dayjs(checkOutAt).format("YYYY-MM-DD")) return "Sai ngày";
+  return formatWorkDuration(workDurationMinutes(checkInAt, checkOutAt));
+};
 const statuses: Record<string, string> = {
   ACTIVE: "Đang hoạt động",
   PENDING: "Chờ duyệt",
@@ -162,7 +179,7 @@ const initials = (name: string) => name.trim().split(/\s+/).slice(-2).map((part)
 const officePresence = (member: OfficeEmployee): OfficePresence => member.attendance?.type === "EVENT" ? "EVENT" : member.attendance && !member.attendance.checkOutAt ? "WORKING" : "OFFLINE";
 const officePresenceLabel: Record<OfficePresence, string> = { WORKING: "Đang làm việc", EVENT: "Đi sự kiện", OFFLINE: "Chưa check-in" };
 const officePresenceColor: Record<OfficePresence, string> = { WORKING: "success", EVENT: "warning", OFFLINE: "default" };
-const elapsedWorkTime = (checkInAt?: string) => { if (!checkInAt) return "—"; const minutes = Math.max(0, dayjs().diff(dayjs(checkInAt), "minute")); return `${Math.floor(minutes / 60)}g ${minutes % 60}p`; };
+const elapsedWorkTime = (checkInAt?: string, checkOutAt?: string | null) => checkInAt ? attendanceDuration(checkInAt, checkOutAt) : "—";
 
 export function OfficePage() {
   const office = useData<OfficeOverview>('/employees/office/overview', { today: '', departments: [] });
@@ -1610,6 +1627,7 @@ export function AttendancePage() {
     { title: "LOẠI", dataIndex: "type", render: status },
     { title: "CHECK-IN", dataIndex: "checkInAt", render: date },
     { title: "CHECK-OUT", dataIndex: "checkOutAt", render: date },
+    { title: "THỜI GIAN LÀM", render: (_: any, r: Row) => attendanceDuration(r.checkInAt, r.checkOutAt) },
     {
       title: "VỊ TRÍ",
       render: (_: any, r: Row) => (
@@ -1694,11 +1712,13 @@ export function AttendancePage() {
 
 type MonthlyAttendanceData = { employees: Row[]; summary: { checkIns: number; completed: number; open: number } };
 export function MonthlyAttendancePage() {
+  const { message } = App.useApp();
   const [month, setMonth] = useState(dayjs());
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [employeeIds, setEmployeeIds] = useState<string[]>([]);
   const [filter, setFilter] = useState<'ALL' | 'COMPLETED' | 'OPEN' | 'NONE'>('ALL');
+  const [exporting, setExporting] = useState(false);
   const employees = useData<Row[]>('/employees?page=1&pageSize=100', []);
   const data = useData<MonthlyAttendanceData>(`/attendance/monthly${query({ month: month.format('YYYY-MM'), page, pageSize, employeeIds: employeeIds.join(','), status: filter })}`, { employees: [], summary: { checkIns: 0, completed: 0, open: 0 } });
   const days = useMemo(() => Array.from({ length: month.daysInMonth() }, (_, index) => index + 1), [month]);
@@ -1707,6 +1727,7 @@ export function MonthlyAttendancePage() {
     { title: 'CI', fixed: 'left' as const, width: 64, align: 'center' as const, render: (_: unknown, row: Row) => row.attendanceRecords?.length || 0 },
     { title: 'CO', fixed: 'left' as const, width: 64, align: 'center' as const, render: (_: unknown, row: Row) => row.attendanceRecords?.filter((item: Row) => item.checkOutAt).length || 0 },
     { title: 'CHƯA CO', fixed: 'left' as const, width: 94, align: 'center' as const, render: (_: unknown, row: Row) => { const count = row.attendanceRecords?.filter((item: Row) => !item.checkOutAt).length || 0; return count ? <Tag color="orange">{count}</Tag> : '0'; } },
+    { title: 'TỔNG GIỜ', fixed: 'left' as const, width: 92, align: 'center' as const, render: (_: unknown, row: Row) => formatWorkDuration((row.attendanceRecords || []).reduce((total: number, item: Row) => total + workDurationMinutes(item.checkInAt, item.checkOutAt), 0)) },
     ...days.map((day) => ({ title: String(day).padStart(2, '0'), width: 62, align: 'center' as const, render: (_: unknown, row: Row) => {
       const workDate = `${month.format('YYYY-MM')}-${String(day).padStart(2, '0')}`;
       const attendance = row.attendanceRecords?.find((item: Row) => item.workDate === workDate);
@@ -1716,6 +1737,136 @@ export function MonthlyAttendancePage() {
       return <Tooltip title={title}><Tag color={complete ? 'green' : 'orange'}>{complete ? 'CI/CO' : 'CI'}</Tag></Tooltip>;
     } })),
   ];
+  const exportMonthly = async () => {
+    setExporting(true);
+    try {
+      const rows: Row[] = [];
+      let exportPage = 1;
+      const total = data.meta?.total ?? 0;
+      do {
+        const response = await request<MonthlyAttendanceData>(`/attendance/monthly${query({ month: month.format('YYYY-MM'), page: exportPage, pageSize: 100, employeeIds: employeeIds.join(','), status: filter })}`);
+        rows.push(...response.data.employees);
+        exportPage += 1;
+        if (!response.meta?.total || rows.length >= response.meta.total) break;
+      } while (rows.length < total || (total === 0 && exportPage === 2));
+      const ExcelJS = await import('exceljs');
+      const workbook = new ExcelJS.Workbook();
+      const lastColumn = 6 + days.length;
+      const sheet = workbook.addWorksheet(`Chấm công ${month.format('MM-YYYY')}`, { views: [{ state: 'frozen', ySplit: 4 }] });
+      const recordBorder = {
+        top: { style: 'thin' as const, color: { argb: 'FFD9E0E7' } },
+        left: { style: 'thin' as const, color: { argb: 'FFD9E0E7' } },
+        bottom: { style: 'thin' as const, color: { argb: 'FFD9E0E7' } },
+        right: { style: 'thin' as const, color: { argb: 'FFD9E0E7' } },
+      };
+      const headers = ['Nhân sự', 'Email', 'CI', 'CO', 'Chưa CO', 'Tổng giờ', ...days.map((day) => String(day).padStart(2, '0'))];
+      sheet.mergeCells(1, 1, 1, lastColumn);
+      sheet.getCell(1, 1).value = `Chấm công tháng ${month.format('MM/YYYY')}`;
+      sheet.getCell(1, 1).font = { bold: true, size: 16, color: { argb: 'FF17324D' } };
+      sheet.getCell(2, 1).value = `Bộ lọc trạng thái: ${filter === 'ALL' ? 'Tất cả' : filter === 'COMPLETED' ? 'Đã check-out' : filter === 'OPEN' ? 'Chưa check-out' : 'Chưa chấm công'}`;
+      sheet.mergeCells(2, 1, 2, lastColumn);
+      sheet.getCell(2, 1).font = { italic: true, color: { argb: 'FF667085' } };
+      sheet.addRow([]);
+      sheet.addRow(headers);
+      const headerRow = sheet.getRow(4);
+      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF244D6B' } };
+      headerRow.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      headerRow.height = 28;
+      const detailRows: Row[] = [];
+      rows.forEach((employee) => {
+        const records = employee.attendanceRecords || [];
+        const recordForDay = (day: number) => records.find((item: Row) => item.workDate === `${month.format('YYYY-MM')}-${String(day).padStart(2, '0')}`);
+        const row = [employee.displayName, employee.user?.email || '', records.length, records.filter((item: Row) => item.checkOutAt).length, records.filter((item: Row) => !item.checkOutAt).length, records.reduce((total: number, item: Row) => total + (excelWorkDuration(item.checkInAt, item.checkOutAt) ?? 0), 0), ...days.map((day) => {
+          const attendance = recordForDay(day);
+          if (!attendance) return '';
+          return attendance.checkOutAt ? 'CI/CO' : 'CI';
+        })];
+        const worksheetRow = sheet.addRow(row);
+        worksheetRow.eachCell({ includeEmpty: true }, (cell) => { cell.border = recordBorder; });
+        records.forEach((attendance: Row) => detailRows.push({ employee, attendance }));
+      });
+      sheet.getColumn(1).width = 24;
+      sheet.getColumn(2).width = 32;
+      [3, 4, 5, 6].forEach((index) => { sheet.getColumn(index).width = 11; });
+      days.forEach((_day, index) => { sheet.getColumn(index + 7).width = 8; });
+      sheet.getColumn(1).alignment = { vertical: 'middle' };
+      sheet.getColumn(2).alignment = { vertical: 'middle' };
+      sheet.getColumn(3).alignment = { horizontal: 'center' };
+      sheet.getColumn(4).alignment = { horizontal: 'center' };
+      sheet.getColumn(5).alignment = { horizontal: 'center' };
+      sheet.getColumn(6).alignment = { horizontal: 'center' };
+      sheet.getColumn(6).numFmt = '[h]"g "mm"p"';
+      for (let index = 7; index <= lastColumn; index += 1) sheet.getColumn(index).alignment = { horizontal: 'center' };
+      if (rows.length) {
+        const totalRow = sheet.addRow([]);
+        totalRow.getCell(1).value = 'TỔNG THỜI GIAN';
+        totalRow.getCell(1).font = { bold: true };
+        totalRow.getCell(6).value = { formula: `SUM(F5:F${rows.length + 4})` };
+        totalRow.getCell(6).numFmt = '[h]"g "mm"p"';
+        totalRow.eachCell({ includeEmpty: true }, (cell) => { cell.border = recordBorder; });
+      }
+      sheet.autoFilter = { from: { row: 4, column: 1 }, to: { row: Math.max(4, rows.length + 4), column: lastColumn } };
+      const detail = workbook.addWorksheet('Chi tiết');
+      detail.addRow(['Nhân sự', 'Email', 'Ngày', 'Loại', 'Giờ in', 'Giờ out', 'Thời gian làm', 'Sự kiện', 'EXP']);
+      detail.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      detail.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF244D6B' } };
+      detail.getRow(1).alignment = { vertical: 'middle', horizontal: 'center' };
+      const detailSubtotalRows: number[] = [];
+      rows.forEach((employee) => {
+        const records = employee.attendanceRecords || [];
+        if (!records.length) return;
+        const dataStartRow = detail.rowCount + 1;
+        records.forEach((attendance: Row) => {
+          const worksheetRow = detail.addRow([
+            employee.displayName,
+            employee.user?.email || '',
+            attendance.workDate,
+            attendance.type === 'EVENT' ? 'Sự kiện' : 'Hàng ngày',
+            attendance.checkInAt ? dayjs(attendance.checkInAt).format('HH:mm') : '',
+            attendance.checkOutAt ? dayjs(attendance.checkOutAt).format('HH:mm') : '',
+            excelWorkDuration(attendance.checkInAt, attendance.checkOutAt),
+            attendance.event?.name || '',
+            attendance.expTransaction?.amount ?? '',
+          ]);
+          worksheetRow.eachCell({ includeEmpty: true }, (cell) => { cell.border = recordBorder; });
+        });
+        const dataEndRow = detail.rowCount;
+        const subtotalRow = detail.addRow([]);
+        subtotalRow.getCell(1).value = `TỔNG ${employee.displayName}`;
+        subtotalRow.getCell(1).font = { bold: true };
+        subtotalRow.getCell(7).value = { formula: `SUM(G${dataStartRow}:G${dataEndRow})` };
+        subtotalRow.getCell(7).numFmt = '[h]"g "mm"p"';
+        subtotalRow.eachCell({ includeEmpty: true }, (cell) => { cell.border = recordBorder; });
+        detailSubtotalRows.push(detail.rowCount);
+      });
+      [24, 32, 14, 14, 12, 12, 16, 34, 10].forEach((width, index) => { detail.getColumn(index + 1).width = width; });
+      detail.getColumn(7).numFmt = '[h]"g "mm"p"';
+      detail.getColumn(9).numFmt = '0';
+      if (detailSubtotalRows.length) {
+        const totalRow = detail.addRow([]);
+        totalRow.getCell(6).value = 'TỔNG THỜI GIAN';
+        totalRow.getCell(6).font = { bold: true };
+        totalRow.getCell(7).value = { formula: `SUM(${detailSubtotalRows.map((row) => `G${row}`).join(',')})` };
+        totalRow.getCell(7).numFmt = '[h]"g "mm"p"';
+        totalRow.eachCell({ includeEmpty: true }, (cell) => { cell.border = recordBorder; });
+      }
+      detail.autoFilter = { from: 'A1', to: `I${Math.max(1, detailRows.length + 1)}` };
+      detail.views = [{ state: 'frozen', ySplit: 1 }];
+      const buffer = await workbook.xlsx.writeBuffer();
+      const url = URL.createObjectURL(new Blob([buffer as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `cham-cong-${month.format('YYYY-MM')}.xlsx`;
+      link.click();
+      URL.revokeObjectURL(url);
+      message.success(`Đã xuất ${rows.length} nhân sự ra Excel`);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : 'Không thể xuất file Excel');
+    } finally {
+      setExporting(false);
+    }
+  };
   return <>
     <Heading eyebrow="SỰ KIỆN / CHẤM CÔNG" title="Lịch chấm công" subtitle="Theo dõi check-in và check-out của từng nhân sự theo tháng." />
     <Panel title={`Chấm công tháng ${month.format('MM/YYYY')}`} description="CI/CO: đã check-in và check-out · CI: đang chờ check-out.">
@@ -1724,6 +1875,7 @@ export function MonthlyAttendancePage() {
         <Select mode="multiple" allowClear showSearch optionFilterProp="label" placeholder="Lọc một hoặc nhiều nhân sự" value={employeeIds} onChange={(value) => { setEmployeeIds(value); setPage(1); }} maxTagCount="responsive" style={{ width: 320 }} options={employees.data.map((employee) => ({ value: employee.id, label: employee.displayName }))} />
         <Select value={filter} onChange={(value) => { setFilter(value); setPage(1); }} style={{ width: 190 }} options={[{ value: 'ALL', label: 'Tất cả trạng thái' }, { value: 'COMPLETED', label: 'Đã check-out' }, { value: 'OPEN', label: 'Chưa check-out' }, { value: 'NONE', label: 'Chưa chấm công' }]} />
         <Button icon={<ReloadOutlined/>} loading={data.loading} onClick={() => void data.load()}>Làm mới</Button>
+        <Button icon={<DownloadOutlined/>} loading={exporting} onClick={() => void exportMonthly()}>Xuất Excel</Button>
       </div>
       <div className="stat-grid" style={{ marginBottom: 20 }}><div className="stat-card"><small>CHECK-IN</small><strong>{data.data.summary.checkIns}</strong></div><div className="stat-card"><small>ĐÃ CHECK-OUT</small><strong>{data.data.summary.completed}</strong></div><div className="stat-card"><small>CHƯA CHECK-OUT</small><strong>{data.data.summary.open}</strong></div></div>
       <ErrorNotice error={data.error} />
@@ -2288,7 +2440,7 @@ export function SettingsPage() {
 }
 
 type EquipmentImportRow = { name: string; model?: string; group: string; quantity?: number; serialNumber?: string; condition?: string; accessoryNotes?: string; managementStatus?: string; storageLocation?: string; custodian?: string; inventoryDate?: string; normalizedNote?: string };
-type EquipmentItem = Omit<EquipmentImportRow, "group"> & { id: number; qrCode: string; depreciationMonths?: number; catalogGroup: { id: string; code: string; shortName?: string; name: string }; createdAt: string; updatedAt: string };
+type EquipmentItem = Omit<EquipmentImportRow, "group"> & { id: number; qrCode: string; depreciationMonths?: number; images?: { id: string; fileName?: string; mimeType: string; createdAt: string }[]; catalogGroup: { id: string; code: string; shortName?: string; name: string }; createdAt: string; updatedAt: string };
 type EquipmentImportResult = { created: number; failed: number; total: number; errors: { row: number; message: string }[] };
 const equipmentHeaders = ["Tên thiết bị", "Loại / Model", "Nhóm thiết bị", "Số lượng", "Mã tài sản / Serial", "Tình trạng", "Phụ kiện/ghi chú", "Trạng thái quản lý", "Vị trí lưu trữ", "Người phụ trách", "Ngày kiểm kê", "Ghi chú chuẩn hóa"];
 const equipmentFields: (keyof EquipmentImportRow)[] = ["name", "model", "group", "quantity", "serialNumber", "condition", "accessoryNotes", "managementStatus", "storageLocation", "custodian", "inventoryDate", "normalizedNote"];
@@ -2306,6 +2458,18 @@ const mapEquipmentRows = (rows: string[][]) => {
     return item as EquipmentImportRow;
   });
 };
+
+function EquipmentThumbnail({ equipmentId, photo }: { equipmentId: number; photo?: NonNullable<EquipmentItem["images"]>[number] }) {
+  const [source, setSource] = useState("");
+  useEffect(() => {
+    if (!photo) return;
+    let active = true;
+    let objectUrl = "";
+    void request<Blob>(`/equipment-items/${equipmentId}/images/${photo.id}`, { raw: true }).then((response) => { if (!active) return; objectUrl = URL.createObjectURL(response.data); setSource(objectUrl); }).catch(() => setSource(""));
+    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [equipmentId, photo?.id]);
+  return source ? <img src={source} alt="" style={{ width: 44, height: 44, objectFit: "cover", borderRadius: 6, display: "block" }}/> : <span aria-hidden="true" style={{ width: 44, height: 44, borderRadius: 6, display: "inline-flex", alignItems: "center", justifyContent: "center", background: "#f1f3f5", color: "#98a0aa" }}><FileImageOutlined/></span>;
+}
 
 export function EquipmentListPage() {
   const navigate = useNavigate();
@@ -2400,7 +2564,7 @@ export function EquipmentListPage() {
     });
   };
   const columns = [
-    { title: "Tên thiết bị", dataIndex: "name", width: 190, render: (value: string, row: EquipmentItem) => <Link className="equipment-name-link" to={`/equipment/${row.id}`}>{value}</Link> },
+    { title: "Tên thiết bị", dataIndex: "name", width: 240, render: (value: string, row: EquipmentItem) => <Space align="center"><EquipmentThumbnail equipmentId={row.id} photo={row.images?.[0]}/><Link className="equipment-name-link" to={`/equipment/${row.id}`}>{value}</Link></Space> },
     { title: "Loại / Model", dataIndex: "model", width: 150, render: (value?: string) => value || "—" },
     { title: "Nhóm thiết bị", dataIndex: "catalogGroup", width: 160, render: (group: EquipmentItem["catalogGroup"]) => <div><Tag>{group.shortName || group.code}</Tag><div className="subline">{group.name}</div></div> },
     { title: "SL", dataIndex: "quantity", width: 65 }, { title: "Mã tài sản / Serial", dataIndex: "serialNumber", width: 170, render: (value?: string) => value || "—" },
@@ -2412,7 +2576,7 @@ export function EquipmentListPage() {
   ];
   return <>
     <Heading eyebrow="THIẾT BỊ / DANH SÁCH" title="Danh sách thiết bị" subtitle="Theo dõi thiết bị, tình trạng, vị trí lưu trữ và lịch kiểm kê." extra={<Space wrap><Button type="primary" icon={<PlusOutlined/>} onClick={() => { createForm.resetFields(); setCreateOpen(true); }}>Tạo thiết bị</Button><Button icon={<DownloadOutlined/>} onClick={() => void downloadTemplate()}>Tải file mẫu</Button><Button icon={<UploadOutlined/>} onClick={() => { setImportOpen(true); setImportRows([]); setFileName(""); setResult(undefined); }}>Import thiết bị</Button></Space>}/>
-    <ErrorNotice error={equipment.error}/><Panel title="Thiết bị" description={`${equipment.meta?.total ?? 0} thiết bị trong hệ thống`}><div className="equipment-filters"><Input.Search allowClear placeholder="Quét mã QR hoặc tìm tên, model, serial..." onSearch={(value) => { setSearch(value); setPage(1); setSelectedIds([]); }} style={{ width: 360 }}/><Select allowClear placeholder="Lọc theo nhóm thiết bị" value={groupId} onChange={(value) => { setGroupId(value); setPage(1); setSelectedIds([]); }} style={{ width: 240 }} options={groups.data.map((group) => ({ value: group.id, label: `${group.shortName || group.code} — ${group.name}` }))}/><Button icon={<ReloadOutlined/>} onClick={() => void equipment.load()} loading={equipment.loading}>Làm mới</Button><Button danger icon={<DeleteOutlined/>} disabled={!selectedIds.length} loading={deleting} onClick={removeSelected}>Xóa{selectedIds.length ? ` (${selectedIds.length})` : ""}</Button></div><Table rowKey="id" loading={equipment.loading} columns={columns} dataSource={equipment.data} rowSelection={{ selectedRowKeys: selectedIds, onChange: (keys) => setSelectedIds(keys.map(Number)), getCheckboxProps: () => ({ disabled: deleting }) }} scroll={{ x: 1930 }} pagination={{ current: equipment.meta?.page, pageSize: equipment.meta?.pageSize || pageSize, total: equipment.meta?.total, showSizeChanger: true, pageSizeOptions: tablePageSizeOptions, hideOnSinglePage: true, onChange: (nextPage, nextPageSize) => { setPage(nextPage); setPageSize(nextPageSize); setSelectedIds([]); } }} locale={{ emptyText: empty }}/></Panel>
+    <ErrorNotice error={equipment.error}/><Panel title="Thiết bị" description={`${equipment.meta?.total ?? 0} thiết bị trong hệ thống`}><div className="equipment-filters"><Input.Search allowClear placeholder="Quét mã QR hoặc tìm tên, model, serial..." onSearch={(value) => { setSearch(value); setPage(1); setSelectedIds([]); }} style={{ width: 360 }}/><Select allowClear placeholder="Lọc theo nhóm thiết bị" value={groupId} onChange={(value) => { setGroupId(value); setPage(1); setSelectedIds([]); }} style={{ width: 240 }} options={groups.data.map((group) => ({ value: group.id, label: `${group.shortName || group.code} — ${group.name}` }))}/><Button icon={<ReloadOutlined/>} onClick={() => void equipment.load()} loading={equipment.loading}>Làm mới</Button><Button danger icon={<DeleteOutlined/>} disabled={!selectedIds.length} loading={deleting} onClick={removeSelected}>Xóa{selectedIds.length ? ` (${selectedIds.length})` : ""}</Button></div><Table rowKey="id" loading={equipment.loading} columns={columns} dataSource={equipment.data} rowSelection={{ columnWidth: 52, selectedRowKeys: selectedIds, onChange: (keys) => setSelectedIds(keys.map(Number)), getCheckboxProps: () => ({ disabled: deleting }) }} scroll={{ x: 1930 }} pagination={{ current: equipment.meta?.page, pageSize: equipment.meta?.pageSize || pageSize, total: equipment.meta?.total, showSizeChanger: true, pageSizeOptions: tablePageSizeOptions, hideOnSinglePage: true, onChange: (nextPage, nextPageSize) => { setPage(nextPage); setPageSize(nextPageSize); setSelectedIds([]); } }} locale={{ emptyText: empty }}/></Panel>
     <Modal width={720} title="Tạo thiết bị" open={createOpen} onCancel={() => !creating && setCreateOpen(false)} footer={[<Button key="cancel" disabled={creating} onClick={() => setCreateOpen(false)}>Hủy</Button>, <Button key="create" type="primary" loading={creating} onClick={() => createForm.submit()}>Tạo thiết bị</Button>]} destroyOnHidden>
       <Form form={createForm} layout="vertical" initialValues={{ quantity: 1 }} onFinish={(values) => void createEquipment(values)}>
         <div className="form-pair"><Form.Item name="name" label="Tên thiết bị" rules={[{ required: true, whitespace: true, message: "Nhập tên thiết bị" }]}><Input maxLength={200}/></Form.Item><Form.Item name="model" label="Loại / Model"><Input maxLength={150}/></Form.Item></div>
@@ -2435,12 +2599,20 @@ export function EquipmentListPage() {
 }
 
 export function MaterialListPage() {
+  const [createForm] = Form.useForm();
+  const [createOpen, setCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
   const groups = useData<CatalogGroup[]>("/catalog/groups/material", []);
   const [groupId, setGroupId] = useState<string>();
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const { message } = App.useApp();
+  const materials = useData<Row[]>(`/materials${query({ page, pageSize, search, groupId })}`, []);
+  const createMaterial = async (values: Row) => { setCreating(true); try { await request("/materials", { method: "POST", body: { ...values, name: values.name.trim(), unit: values.unit?.trim() || "cái" } }); message.success("Đã thêm vật tư"); setCreateOpen(false); createForm.resetFields(); await materials.load(); } catch (error) { message.error(error instanceof Error ? error.message : "Không thể thêm vật tư"); } finally { setCreating(false); } };
   const columns = [
     { title: "Tên vật tư", dataIndex: "name", width: 220 },
-    { title: "Nhóm vật tư", dataIndex: "group", width: 190 },
+    { title: "Nhóm vật tư", dataIndex: "catalogGroup", width: 190, render: (group: Row) => group ? `${group.code} — ${group.name}` : "—" },
     { title: "Đơn vị tính", dataIndex: "unit", width: 130 },
     { title: "Số lượng tồn", dataIndex: "quantity", width: 130 },
     { title: "Vị trí lưu trữ", dataIndex: "storageLocation", width: 180 },
@@ -2448,12 +2620,19 @@ export function MaterialListPage() {
     { title: "Thao tác", key: "actions", fixed: "right" as const, width: 120 },
   ];
   return <>
-    <Heading eyebrow="THIẾT BỊ & VẬT TƯ / DANH SÁCH" title="Danh sách vật tư" subtitle="Theo dõi vật tư tiêu hao, số lượng tồn và vị trí lưu trữ."/>
-    <ErrorNotice error={groups.error}/>
-    <Panel title="Vật tư" description="0 vật tư trong hệ thống">
-      <div className="equipment-filters"><Input.Search allowClear placeholder="Tìm tên vật tư..." value={search} onChange={(event) => setSearch(event.target.value)} style={{ width: 320 }}/><Select allowClear placeholder="Lọc theo nhóm vật tư" value={groupId} onChange={setGroupId} style={{ width: 250 }} options={groups.data.map((group) => ({ value: group.id, label: `${group.code} — ${group.name}` }))}/><Button icon={<ReloadOutlined/>} onClick={() => void groups.load()} loading={groups.loading}>Làm mới</Button></div>
-      <Table rowKey="id" loading={groups.loading} columns={columns} dataSource={[]} scroll={{ x: 1150 }} pagination={{ defaultPageSize: 10, showSizeChanger: true, pageSizeOptions: tablePageSizeOptions, hideOnSinglePage: true }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có dữ liệu vật tư"/> }}/>
+    <Heading eyebrow="THIẾT BỊ & VẬT TƯ / DANH SÁCH" title="Danh sách vật tư" subtitle="Theo dõi vật tư tiêu hao, số lượng tồn và vị trí lưu trữ." extra={<Button type="primary" icon={<PlusOutlined/>} onClick={() => { createForm.resetFields(); setCreateOpen(true); }}>Thêm vật tư</Button>}/>
+    <ErrorNotice error={groups.error || materials.error}/>
+    <Panel title="Vật tư" description={`${materials.meta?.total ?? 0} vật tư trong hệ thống`}>
+      <div className="equipment-filters"><Input.Search allowClear placeholder="Tìm tên vật tư..." onSearch={(value) => { setSearch(value); setPage(1); }} style={{ width: 320 }}/><Select allowClear placeholder="Lọc theo nhóm vật tư" value={groupId} onChange={(value) => { setGroupId(value); setPage(1); }} style={{ width: 250 }} options={groups.data.map((group) => ({ value: group.id, label: `${group.code} — ${group.name}` }))}/><Button icon={<ReloadOutlined/>} onClick={() => void materials.load()} loading={materials.loading}>Làm mới</Button></div>
+      <Table rowKey="id" loading={materials.loading} columns={columns} dataSource={materials.data} scroll={{ x: 1150 }} pagination={{ current: materials.meta?.page, pageSize: materials.meta?.pageSize || pageSize, total: materials.meta?.total, showSizeChanger: true, pageSizeOptions: tablePageSizeOptions, hideOnSinglePage: true, onChange: (nextPage, nextPageSize) => { setPage(nextPage); setPageSize(nextPageSize); } }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có dữ liệu vật tư"/> }}/>
     </Panel>
+    <Modal width={640} title="Thêm vật tư" open={createOpen} onCancel={() => !creating && setCreateOpen(false)} footer={[<Button key="cancel" disabled={creating} onClick={() => setCreateOpen(false)}>Hủy</Button>, <Button key="create" type="primary" loading={creating} onClick={() => createForm.submit()}>Thêm vật tư</Button>]} destroyOnHidden>
+      <Form form={createForm} layout="vertical" initialValues={{ unit: "cái", quantity: 0 }} onFinish={(values) => void createMaterial(values)}>
+        <div className="form-pair"><Form.Item name="name" label="Tên vật tư" rules={[{ required: true, whitespace: true, message: "Nhập tên vật tư" }]}><Input maxLength={200}/></Form.Item><Form.Item name="catalogGroupId" label="Nhóm vật tư" rules={[{ required: true, message: "Chọn nhóm vật tư" }]}><Select showSearch optionFilterProp="label" options={groups.data.map((group) => ({ value: group.id, label: `${group.code} — ${group.name}` }))}/></Form.Item></div>
+        <div className="form-pair"><Form.Item name="unit" label="Đơn vị tính"><Input maxLength={50}/></Form.Item><Form.Item name="quantity" label="Số lượng tồn"><InputNumber min={0} max={1000000} style={{ width: "100%" }}/></Form.Item></div>
+        <Form.Item name="storageLocation" label="Vị trí lưu trữ"><Input maxLength={200}/></Form.Item><Form.Item name="note" label="Ghi chú"><Input.TextArea rows={3} maxLength={500}/></Form.Item>
+      </Form>
+    </Modal>
   </>;
 }
 
