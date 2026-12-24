@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import "./attendance-icons.css";
 import {
+  Alert,
   App,
   Avatar,
   Badge,
@@ -35,6 +37,7 @@ import {
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
+  EyeOutlined,
   InboxOutlined,
   KeyOutlined,
   LinkOutlined,
@@ -54,13 +57,50 @@ import {
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import dayjs from "dayjs";
 import { getSession, logout, query, request } from "./api";
-import { DiscountCodesPanel, QuotationRequestsPanel, QuotationVatSettingsPanel, ServicePricingContent, ServicePublicationPanel } from "./quotation";
+import { DiscountCodesPanel, QuotationRequestsPanel, QuotationVatSettingsPanel, ServicePricingContent, ServicePublicationPanel, ShowPriceSettings } from "./quotation";
 import { EventCalendar } from "./event-calendar";
 import { Office25DScene, Outdoor25DScene, type OfficeEventGroup, type OfficeMember, type OfficeRoom } from "./office-25d";
 import { permissionGroups } from "./permissions";
 import { useNewQuotationCount } from "./quotation-notifications";
 import employeeBadgeSheet from "./assets/employee-badges-preview.png";
 import { defaultBadgeBorderColor, normalizeBadgeBorderColor } from "./badge-color";
+function syncMaterialStock(form: import("antd").FormInstance, changed: Row, values: Row) {
+  const { totalQuantity, usedQuantity, quantity } = values;
+  const fromRemaining = "quantity" in changed;
+  if (!fromRemaining && !("totalQuantity" in changed || "usedQuantity" in changed)) return;
+  const amount = fromRemaining ? quantity : usedQuantity;
+  if (amount == null || totalQuantity == null) return;
+  form.setFieldValue(fromRemaining ? "usedQuantity" : "quantity", amount <= totalQuantity ? totalQuantity - amount : null);
+}
+
+function MaterialStockFields() {
+  const field = (name: string, label: string) => (
+    <Form.Item name={name} label={label} rules={[
+      { required: true, message: "Nhập số lượng" },
+      { type: "integer", min: 0, max: name === "totalQuantity" ? 2000000 : 1000000, message: "Số lượng nguyên ngoài phạm vi cho phép" },
+      ({ getFieldValue }) => ({
+        validator(_, value) {
+          if (name !== "totalQuantity" && value > getFieldValue("totalQuantity"))
+            return Promise.reject(new Error("Không được vượt quá tổng nhập"));
+          return Promise.resolve();
+        },
+      }),
+    ]}>
+      <InputNumber min={0} precision={0} style={{ width: "100%" }}/>
+    </Form.Item>
+  );
+  return <>
+    <div className="form-pair">
+      <Form.Item name="unit" label="Đơn vị tính"><Input maxLength={50}/></Form.Item>
+      {field("totalQuantity", "Tổng nhập")}
+    </div>
+    <div className="form-pair">
+      {field("usedQuantity", "Đã sử dụng")}
+      {field("quantity", "Còn lại")}
+    </div>
+  </>;
+}
+
 
 type Row = Record<string, any>;
 const employeeBadgeArtIndex: Record<string, number> = { CameraOutlined: 0, VideoCameraOutlined: 1, SyncOutlined: 2, FireOutlined: 3, StarOutlined: 4 };
@@ -1056,6 +1096,7 @@ function ServiceThumbnail({ serviceId, image }: { serviceId: number; image?: Ser
 
 function ServiceImageCard({ serviceId, image, canDelete, onDelete, onThumbnail, onMetadata }: { serviceId: number; image: ServiceImage; canDelete: boolean; onDelete: () => void; onThumbnail: () => void; onMetadata: (patch: Partial<Pick<ServiceImage, "altText" | "usage" | "sortOrder" | "scalePercent" | "widthPercent" | "cardScalePercent" | "publicVisible">>) => void }) {
   const [source, setSource] = useState("");
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [scaleDraft, setScaleDraft] = useState(image.scalePercent ?? 100);
   const [widthDraft, setWidthDraft] = useState(image.widthPercent ?? 100);
   const [cardScaleDraft, setCardScaleDraft] = useState(image.cardScalePercent ?? 100);
@@ -1070,7 +1111,7 @@ function ServiceImageCard({ serviceId, image, canDelete, onDelete, onThumbnail, 
   const saveWidth = (value: number) => { const next = Math.min(160, Math.max(40, Math.round(value))); setWidthDraft(next); if (next !== widthPercent) onMetadata({ widthPercent: next }); };
   const saveCardScale = (value: number) => { const next = Math.min(130, Math.max(90, Math.round(value))); setCardScaleDraft(next); if (next !== cardScalePercent) onMetadata({ cardScalePercent: next }); };
   const percentControl = (label: string, value: number, min: number, max: number, save: (value: number) => void, setValue: (value: number) => void) => <label className="service-image-dimension"><span>{label}</span><div className="service-image-scale" role="group" aria-label={label}><Button disabled={!canDelete || value <= min} onClick={() => save(value - 10)} aria-label={`Giảm ${label.toLowerCase()} 10 phần trăm`}>−</Button><InputNumber aria-label={`${label} phần trăm`} min={min} max={max} step={1} controls={false} disabled={!canDelete} value={value} onChange={(next) => setValue(next ?? 100)} onBlur={() => save(value)} onPressEnter={(event) => event.currentTarget.blur()}/><span aria-hidden="true">%</span><Button disabled={!canDelete || value >= max} onClick={() => save(value + 10)} aria-label={`Tăng ${label.toLowerCase()} 10 phần trăm`}>+</Button></div></label>;
-  return <figure className={`service-image-card ${image.isThumbnail ? "thumbnail-selected" : ""}`}><div className="service-image-preview">{source ? <img src={source} alt={image.altText || image.fileName || "Ảnh dịch vụ"} style={{ width: `${widthDraft}%`, transform: `scale(${scaleDraft / 100})` }}/> : <FileImageOutlined/>}</div><figcaption><span><strong>{image.fileName || "Ảnh dịch vụ"}</strong><small>Tải lên: {date(image.createdAt)}</small></span>{canDelete && <Space size={2}>{image.isThumbnail ? <Tag color="success">Thumbnail</Tag> : <Button type="link" size="small" onClick={onThumbnail}>Đặt thumbnail</Button>}<Popconfirm title="Xóa ảnh này?" okText="Xóa" cancelText="Hủy" okButtonProps={{ danger: true }} onConfirm={onDelete}><Button type="text" danger icon={<DeleteOutlined/>}/></Popconfirm></Space>}</figcaption><div className="service-image-meta"><Input className="service-image-alt" defaultValue={image.altText || ""} disabled={!canDelete} placeholder="Mô tả ảnh" onBlur={(event) => onMetadata({ altText: event.target.value })}/><Select value={image.usage} disabled={!canDelete} options={[{ value: "PRODUCT", label: "Ảnh sản phẩm" }, { value: "HERO", label: "Ảnh hero" }, { value: "GALLERY", label: "Gallery" }]} onChange={(usage) => onMetadata({ usage })}/><div className="service-image-dimensions">{percentControl("Ảnh bên trong", scaleDraft, 50, 200, saveScale, setScaleDraft)}{percentControl("Chiều rộng ảnh", widthDraft, 40, 160, saveWidth, setWidthDraft)}{percentControl("Kích thước card", cardScaleDraft, 90, 130, saveCardScale, setCardScaleDraft)}</div><Checkbox className="service-image-public" checked={image.publicVisible} disabled={!canDelete} onChange={(event) => onMetadata({ publicVisible: event.target.checked })}>Hiển thị public</Checkbox></div></figure>;
+  return <><figure className={`service-image-card ${image.isThumbnail ? "thumbnail-selected" : ""}`}><div className="service-image-preview">{source ? <img src={source} alt={image.altText || image.fileName || "Ảnh dịch vụ"} style={{ width: `${widthDraft}%`, transform: `scale(${scaleDraft / 100})` }}/> : <FileImageOutlined/>}</div><figcaption><span><strong>{image.fileName || "Ảnh dịch vụ"}</strong><small>Tải lên: {date(image.createdAt)}</small></span><Space size={2}><Button type="link" size="small" icon={<EyeOutlined/>} disabled={!source} onClick={() => setPreviewOpen(true)}>Xem ảnh</Button>{canDelete && <>{image.isThumbnail ? <Tag color="success">Thumbnail</Tag> : <Button type="link" size="small" onClick={onThumbnail}>Đặt thumbnail</Button>}<Popconfirm title="Xóa ảnh này?" okText="Xóa" cancelText="Hủy" okButtonProps={{ danger: true }} onConfirm={onDelete}><Button type="text" danger icon={<DeleteOutlined/>}/></Popconfirm></>}</Space></figcaption><div className="service-image-meta"><Input className="service-image-alt" defaultValue={image.altText || ""} disabled={!canDelete} placeholder="Mô tả ảnh" onBlur={(event) => onMetadata({ altText: event.target.value })}/><Select value={image.usage} disabled={!canDelete} options={[{ value: "PRODUCT", label: "Ảnh sản phẩm" }, { value: "HERO", label: "Ảnh hero" }, { value: "GALLERY", label: "Gallery" }]} onChange={(usage) => onMetadata({ usage })}/><div className="service-image-dimensions">{percentControl("Ảnh bên trong", scaleDraft, 50, 200, saveScale, setScaleDraft)}{percentControl("Chiều rộng ảnh", widthDraft, 40, 160, saveWidth, setWidthDraft)}{percentControl("Kích thước card", cardScaleDraft, 90, 130, saveCardScale, setCardScaleDraft)}</div><Checkbox className="service-image-public" checked={image.publicVisible} disabled={!canDelete} onChange={(event) => onMetadata({ publicVisible: event.target.checked })}>Hiển thị public</Checkbox></div></figure><Modal title={image.fileName || "Xem ảnh dịch vụ"} open={previewOpen} onCancel={() => setPreviewOpen(false)} footer={null} width={900} centered><div style={{ minHeight: 420, display: "grid", placeItems: "center", padding: 16, background: "repeating-conic-gradient(#f2f2f2 0% 25%, #fff 0% 50%) 50% / 24px 24px" }}>{source && <img src={source} alt={image.altText || image.fileName || "Ảnh dịch vụ"} style={{ maxWidth: "100%", maxHeight: "70vh", objectFit: "contain" }}/>}</div></Modal></>;
 }
 
 const machineStatusLabel: Record<ServiceMachine["status"], string> = { READY: "Sẵn sàng", IN_USE: "Đang sử dụng", MAINTENANCE: "Bảo trì", RETIRED: "Ngừng sử dụng" };
@@ -1119,7 +1160,9 @@ function ServiceDetailModal({ id, groups, onClose, onChanged }: { id: number; gr
     { key: "badge", label: "Huy hiệu nhân viên", children: <div className="service-tab-content"><section className="service-tab-section"><div className="service-detail-heading"><div><h3>Nhóm kinh nghiệm badge</h3><p>Sự kiện liên kết với dịch vụ này sẽ cộng một lượt vào nhóm badge đã chọn khi nhân viên check-in.</p></div></div><Select allowClear disabled={!isAdmin} placeholder="Không tính badge cho dịch vụ này" value={detail.data.badgeCategory || undefined} style={{ width: 300 }} options={[{ value: "SERVICE_PTB", label: "Photobooth" }, { value: "SERVICE_GLAMBOT", label: "Glambot" }, { value: "SERVICE_360", label: "Booth 360" }]} onChange={async (badgeCategory) => { try { await request(`/service-items/${id}`, { method: "PATCH", body: { badgeCategory: badgeCategory || null } }); await detail.load(); onChanged(); message.success("Đã lưu nhóm badge của dịch vụ"); } catch (error) { message.error(error instanceof Error ? error.message : "Không thể lưu nhóm badge"); } }}/></section></div> },
     { key: "finance", label: "Máy & hiệu quả tài chính", children: <ServiceFinanceSection service={detail.data} onChanged={async () => { await detail.load(); onChanged(); }}/> },
     { key: "images", label: "Ảnh dịch vụ", children: <div className="service-tab-content"><section className="service-tab-section service-images-section"><div className="service-detail-heading"><div><h3>Ảnh dịch vụ</h3><p>Quản lý thumbnail, vai trò ảnh và trạng thái hiển thị public.</p></div><Upload accept="image/jpeg,image/png,image/webp" showUploadList={false} beforeUpload={(file) => { if (file.size > 20_000_000) { message.error("Ảnh không được vượt quá 20 MB"); return Upload.LIST_IGNORE; } void upload(file); return false; }}><Button icon={<UploadOutlined/>}>Tải ảnh lên</Button></Upload></div>{detail.data.images.length ? <div className="service-image-grid">{detail.data.images.map((image) => <ServiceImageCard key={image.id} serviceId={id} image={image} canDelete={isAdmin} onMetadata={async (patch) => { try { await request(`/quotation/service-items/${id}/images/${image.id}/storefront`, { method: "PATCH", body: patch }); await detail.load(); message.success("Đã lưu thông tin ảnh"); } catch (error) { message.error(error instanceof Error ? error.message : "Không thể lưu thông tin ảnh"); } }} onThumbnail={async () => { await request(`/service-items/${id}/images/${image.id}/thumbnail`, { method: "PATCH" }); await detail.load(); onChanged(); message.success("Đã chọn ảnh thumbnail"); }} onDelete={async () => { await request(`/service-items/${id}/images/${image.id}`, { method: "DELETE" }); await detail.load(); onChanged(); }}/>)}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có ảnh dịch vụ"/>}</section></div> },
-    { key: "pricing", label: "Nội dung & gói giá", children: <ServicePricingContent serviceId={id} serviceName={detail.data.name} onChanged={onChanged}/> },
+    { key: "content", label: "Nội dung hiển thị", children: <ServicePricingContent section="content" serviceId={id} serviceName={detail.data.name} onChanged={onChanged}/> },
+    { key: "pricing", label: "Gói giá", children: <ServicePricingContent section="pricing" serviceId={id} serviceName={detail.data.name} onChanged={onChanged}/> },
+    {key:"show-prices",label:"In không giới hạn",children:<ShowPriceSettings key={id} serviceId={id}/>},
   ]}/>}</Modal>;
 }
 
@@ -1602,6 +1645,8 @@ export function AttendancePage() {
   const data = useData<Row[]>(`/attendance?page=${page}&pageSize=${pageSize}${eventId ? `&eventId=${eventId}` : ""}${location ? `&location=${encodeURIComponent(location)}` : ""}`, []);
   const employees = useData<Row[]>("/employees?pageSize=100", []);
   const [photo, setPhoto] = useState<string>();
+  const [editing, setEditing] = useState<Row>();
+  const [editForm, setEditForm] = useState({ checkInAt: "", checkOutAt: "" });
   const act = useAction();
   useEffect(
     () => () => {
@@ -1617,6 +1662,8 @@ export function AttendancePage() {
       setPhoto(URL.createObjectURL(r.data));
     }, "Đã tải ảnh");
   };
+  const openEdit = (row: Row) => { setEditing(row); setEditForm({ checkInAt: row.checkInAt ? String(row.checkInAt).slice(0, 16) : "", checkOutAt: row.checkOutAt ? String(row.checkOutAt).slice(0, 16) : "" }); };
+  const saveEdit = async () => { if (!editing || !editForm.checkInAt) return; await act(async () => { await request(`/attendance/${editing.id}`, { method: "PATCH", body: { checkInAt: `${editForm.checkInAt}:00+07:00`, checkOutAt: editForm.checkOutAt ? `${editForm.checkOutAt}:00+07:00` : null } }); setEditing(undefined); await data.load(); }, "Đã cập nhật chấm công"); };
   const columns = [
     {
       title: "NHÂN SỰ",
@@ -1658,13 +1705,14 @@ export function AttendancePage() {
       title: "ẢNH",
       render: (_: any, r: Row) => (
         <Space>
-          {r.checkInPhotoMime ? <Button size="small" onClick={() => view(r.id, "check-in")}>Check-in</Button> : <Tag color="default">Check-in: Chưa có ảnh</Tag>}
+          {r.checkInPhotoMime ? <Button size="small" onClick={() => view(r.id, "check-in")}>Check-in</Button> : <Tag color="orange">Check-in: Chưa có ảnh</Tag>}
           {r.checkOutAt && (
-            r.checkOutPhotoMime ? <Button size="small" onClick={() => view(r.id, "check-out")}>Check-out</Button> : <Tag color="default">Check-out: Chưa có ảnh</Tag>
+            r.checkOutPhotoMime ? <Button size="small" onClick={() => view(r.id, "check-out")}>Check-out</Button> : <Tag color="orange">Check-out: Chưa có ảnh</Tag>
           )}
         </Space>
       ),
     },
+    { title: "SỬA", fixed: "right" as const, render: (_: any, r: Row) => <Button size="small" onClick={() => openEdit(r)}>Chỉnh sửa</Button> },
   ];
   return (
     <>
@@ -1706,6 +1754,9 @@ export function AttendancePage() {
           />
         )}
       </Modal>
+      <Modal title="Chỉnh sửa chấm công" open={!!editing} onCancel={() => setEditing(undefined)} onOk={() => void saveEdit()} okText="Lưu thay đổi" cancelText="Hủy">
+        <Form layout="vertical"><Form.Item label="Giờ check-in"><Input type="datetime-local" value={editForm.checkInAt} onChange={(event) => setEditForm({ ...editForm, checkInAt: event.target.value })} /></Form.Item><Form.Item label="Giờ check-out"><Input type="datetime-local" value={editForm.checkOutAt} onChange={(event) => setEditForm({ ...editForm, checkOutAt: event.target.value })} /></Form.Item><Tag color="orange">Để trống checkout nếu ca chưa kết thúc.</Tag></Form>
+      </Modal>
     </>
   );
 }
@@ -1713,17 +1764,60 @@ export function AttendancePage() {
 type MonthlyAttendanceData = { employees: Row[]; summary: { checkIns: number; completed: number; open: number } };
 export function MonthlyAttendancePage() {
   const { message } = App.useApp();
+  const act = useAction();
   const [month, setMonth] = useState(dayjs());
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [employeeIds, setEmployeeIds] = useState<string[]>([]);
   const [filter, setFilter] = useState<'ALL' | 'COMPLETED' | 'OPEN' | 'NONE'>('ALL');
   const [exporting, setExporting] = useState(false);
+  const [editingAttendance, setEditingAttendance] = useState<Row>();
+  const [editTimes, setEditTimes] = useState({ checkInAt: '', checkOutAt: '' });
   const employees = useData<Row[]>('/employees?page=1&pageSize=100', []);
   const data = useData<MonthlyAttendanceData>(`/attendance/monthly${query({ month: month.format('YYYY-MM'), page, pageSize, employeeIds: employeeIds.join(','), status: filter })}`, { employees: [], summary: { checkIns: 0, completed: 0, open: 0 } });
   const days = useMemo(() => Array.from({ length: month.daysInMonth() }, (_, index) => index + 1), [month]);
+  const canManage = getSession()?.user.role === 'ADMIN';
+  const [savingAttendance, setSavingAttendance] = useState(false);
+  const vnTime = (value: string | Date) => new Date(new Date(value).getTime()+7*3600000).toISOString().slice(0,16);
+  const today = vnTime(new Date()).slice(0,10);
+  const editAttendance = (attendance: Row) => {
+    setEditingAttendance(attendance);
+    setEditTimes({ checkInAt: vnTime(attendance.checkInAt), checkOutAt: attendance.checkOutAt ? vnTime(attendance.checkOutAt) : '' });
+  };
+  const startManual = (row: Row, date: string) => {
+    setEditingAttendance({employeeId:row.id, displayName:row.displayName});
+    setEditTimes({checkInAt:date === today ? vnTime(new Date()) : date+'T08:00',checkOutAt:''});
+  };
+  const saveAttendanceEdit = async () => {
+    if (!canManage || savingAttendance || !editingAttendance || !editTimes.checkInAt) return;
+    const {id,employeeId} = editingAttendance;
+    const stamp = (time: string, original?: string) => original && vnTime(original) === time ? original : time+':00+07:00';
+    setSavingAttendance(true);
+    try {
+      await act(async () => {
+        await request(id ? '/attendance/'+id : '/attendance/manual', {
+          method:id ? 'PATCH' : 'POST',
+          body:{ ...(id ? {} : {employeeId}), checkInAt:stamp(editTimes.checkInAt,editingAttendance.checkInAt),
+            checkOutAt:editTimes.checkOutAt ? stamp(editTimes.checkOutAt,editingAttendance.checkOutAt) : null },
+        });
+        setEditingAttendance(undefined);
+        await data.load();
+      }, id ? 'Đã cập nhật chấm công' : 'Đã chấm công cho '+editingAttendance.displayName);
+    } finally { setSavingAttendance(false); }
+  };
   const columns = [
-    { title: 'NHÂN SỰ', fixed: 'left' as const, width: 190, render: (_: unknown, row: Row) => <div><strong>{row.displayName}</strong><div className="subline">{row.user?.email}</div></div> },
+    { title: 'NHÂN SỰ', fixed: 'left' as const, width: 190, render: (_: unknown, row: Row) => <div>
+      <div style={{display:'flex',alignItems:'center',gap:6}}>
+        <strong>{row.displayName}</strong>
+        {canManage && <Tooltip title={'Chấm công cho '+row.displayName}>
+          <button type="button" className="attendance-icon" aria-label={'Chấm công cho '+row.displayName}
+            onClick={()=>startManual(row,month.format('YYYY-MM')===today.slice(0,7)?today:month.format('YYYY-MM')+'-01')}>
+            <ClockCircleOutlined/>
+          </button>
+        </Tooltip>}
+      </div>
+      <div className="subline">{row.user?.email}</div>
+    </div> },
     { title: 'CI', fixed: 'left' as const, width: 64, align: 'center' as const, render: (_: unknown, row: Row) => row.attendanceRecords?.length || 0 },
     { title: 'CO', fixed: 'left' as const, width: 64, align: 'center' as const, render: (_: unknown, row: Row) => row.attendanceRecords?.filter((item: Row) => item.checkOutAt).length || 0 },
     { title: 'CHƯA CO', fixed: 'left' as const, width: 94, align: 'center' as const, render: (_: unknown, row: Row) => { const count = row.attendanceRecords?.filter((item: Row) => !item.checkOutAt).length || 0; return count ? <Tag color="orange">{count}</Tag> : '0'; } },
@@ -1731,10 +1825,10 @@ export function MonthlyAttendancePage() {
     ...days.map((day) => ({ title: String(day).padStart(2, '0'), width: 62, align: 'center' as const, render: (_: unknown, row: Row) => {
       const workDate = `${month.format('YYYY-MM')}-${String(day).padStart(2, '0')}`;
       const attendance = row.attendanceRecords?.find((item: Row) => item.workDate === workDate);
-      if (!attendance) return <span className="muted">—</span>;
+      if (!attendance) return canManage && workDate <= today ? <button type="button" className="attendance-icon attendance-day" aria-label={'Chấm công '+row.displayName+' '+workDate} onClick={()=>startManual(row,workDate)}><PlusOutlined/></button> : <span className="muted">—</span>;
       const complete = Boolean(attendance.checkOutAt);
-      const title = `${attendance.event?.name ? `${attendance.event.name} · ` : ''}Check-in ${dayjs(attendance.checkInAt).format('HH:mm')}${complete ? ` · Check-out ${dayjs(attendance.checkOutAt).format('HH:mm')}` : ' · Chưa check-out'}`;
-      return <Tooltip title={title}><Tag color={complete ? 'green' : 'orange'}>{complete ? 'CI/CO' : 'CI'}</Tag></Tooltip>;
+      const title = `${attendance.event?.name ? `${attendance.event.name} · ` : ''}Check-in ${vnTime(attendance.checkInAt).slice(11)}${complete ? ` · Check-out ${vnTime(attendance.checkOutAt).slice(11)}` : ' · Chưa check-out'}`;
+      return <Tooltip title={canManage ? title+' · Bấm để chỉnh sửa' : title}><Tag color={complete ? 'green' : 'orange'} style={{ cursor: canManage ? 'pointer' : 'default' }} onClick={() => canManage && editAttendance({...attendance,displayName:row.displayName})}>{complete ? 'CI/CO' : 'CI'}</Tag></Tooltip>;
     } })),
   ];
   const exportMonthly = async () => {
@@ -1869,7 +1963,7 @@ export function MonthlyAttendancePage() {
   };
   return <>
     <Heading eyebrow="SỰ KIỆN / CHẤM CÔNG" title="Lịch chấm công" subtitle="Theo dõi check-in và check-out của từng nhân sự theo tháng." />
-    <Panel title={`Chấm công tháng ${month.format('MM/YYYY')}`} description="CI/CO: đã check-in và check-out · CI: đang chờ check-out.">
+    <Panel title={`Chấm công tháng ${month.format('MM/YYYY')}`} description={canManage ? "Chọn ngày trống để chấm công hoặc bấm CI, CI/CO để sửa giờ." : "CI/CO: đã check-in và check-out · CI: đang chờ check-out."}>
       <div className="equipment-filters" style={{ marginBottom: 16 }}>
         <DatePicker picker="month" value={month} allowClear={false} format="MM/YYYY" onChange={(value) => { if (value) { setMonth(value); setPage(1); } }} />
         <Select mode="multiple" allowClear showSearch optionFilterProp="label" placeholder="Lọc một hoặc nhiều nhân sự" value={employeeIds} onChange={(value) => { setEmployeeIds(value); setPage(1); }} maxTagCount="responsive" style={{ width: 320 }} options={employees.data.map((employee) => ({ value: employee.id, label: employee.displayName }))} />
@@ -1881,6 +1975,13 @@ export function MonthlyAttendancePage() {
       <ErrorNotice error={data.error} />
       <Table rowKey="id" loading={data.loading} columns={columns} dataSource={data.data.employees} scroll={{ x: 1900 }} pagination={data.meta ? { current: data.meta.page, pageSize: data.meta.pageSize, total: data.meta.total, showSizeChanger: true, pageSizeOptions: tablePageSizeOptions, hideOnSinglePage: true, onChange: (nextPage, nextPageSize) => { setPage(nextPage); setPageSize(nextPageSize); } } : false} locale={{ emptyText: empty }} />
     </Panel>
+    <Modal title={(editingAttendance?.id ? 'Chỉnh sửa chấm công — ' : 'Chấm công hằng ngày — ')+(editingAttendance?.displayName || '')} open={!!editingAttendance} confirmLoading={savingAttendance} onCancel={() => !savingAttendance && setEditingAttendance(undefined)} onOk={() => void saveAttendanceEdit()} okButtonProps={{disabled:!editTimes.checkInAt}} okText={editingAttendance?.id ? 'Lưu thay đổi' : 'Lưu chấm công'} cancelText="Hủy">
+      <Form layout="vertical">
+        <Form.Item label="Giờ vào (giờ Việt Nam)" required><Input type="datetime-local" value={editTimes.checkInAt} onChange={event=>setEditTimes({...editTimes,checkInAt:event.target.value})}/></Form.Item>
+        <Form.Item label="Giờ ra" extra="Để trống nếu nhân viên vẫn đang làm việc."><Input type="datetime-local" value={editTimes.checkOutAt} onChange={event=>setEditTimes({...editTimes,checkOutAt:event.target.value})}/></Form.Item>
+        {editTimes.checkOutAt && editTimes.checkInAt.slice(0,10)!==editTimes.checkOutAt.slice(0,10) && <Alert type="warning" message="Giờ vào và ra khác ngày. Ca này không được tính giờ công."/>}
+      </Form>
+    </Modal>
   </>;
 }
 
@@ -2600,8 +2701,12 @@ export function EquipmentListPage() {
 
 export function MaterialListPage() {
   const [createForm] = Form.useForm();
+  const [editForm] = Form.useForm();
   const [createOpen, setCreateOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editingMaterial, setEditingMaterial] = useState<Row | null>(null);
   const [creating, setCreating] = useState(false);
+  const [saving, setSaving] = useState(false);
   const groups = useData<CatalogGroup[]>("/catalog/groups/material", []);
   const [groupId, setGroupId] = useState<string>();
   const [search, setSearch] = useState("");
@@ -2609,28 +2714,40 @@ export function MaterialListPage() {
   const [pageSize, setPageSize] = useState(10);
   const { message } = App.useApp();
   const materials = useData<Row[]>(`/materials${query({ page, pageSize, search, groupId })}`, []);
-  const createMaterial = async (values: Row) => { setCreating(true); try { await request("/materials", { method: "POST", body: { ...values, name: values.name.trim(), unit: values.unit?.trim() || "cái" } }); message.success("Đã thêm vật tư"); setCreateOpen(false); createForm.resetFields(); await materials.load(); } catch (error) { message.error(error instanceof Error ? error.message : "Không thể thêm vật tư"); } finally { setCreating(false); } };
+  const createMaterial = async (values: Row) => { setCreating(true); try { const { totalQuantity, ...fields } = values; await request("/materials", { method: "POST", body: { ...fields, name: values.name.trim(), unit: values.unit?.trim() || "cái" } }); message.success("Đã thêm vật tư"); setCreateOpen(false); createForm.resetFields(); await materials.load(); } catch (error) { message.error(error instanceof Error ? error.message : "Không thể thêm vật tư"); } finally { setCreating(false); } };
+  const openEdit = (row: Row) => { setEditingMaterial(row); editForm.setFieldsValue({ name: row.name, catalogGroupId: row.catalogGroup?.id, unit: row.unit, quantity: row.quantity, usedQuantity: row.usedQuantity ?? 0, totalQuantity: row.quantity + (row.usedQuantity ?? 0), storageLocation: row.storageLocation, note: row.note }); setEditOpen(true); };
+  const updateMaterial = async (values: Row) => { if (!editingMaterial) return; setSaving(true); try { const { images, totalQuantity, ...fields } = values; await request<Row>(`/materials/${editingMaterial.id}`, { method: "PATCH", body: { ...fields, name: values.name.trim(), unit: values.unit?.trim() || "cái" } }); for (const item of (images || []) as Array<{ originFileObj?: File; name?: string }>) { const file = item.originFileObj; if (file) await request(`/materials/${editingMaterial.id}/images`, { method: "POST", body: { fileName: file.name, dataUrl: await fileAsDataUrl(file) } }); } message.success("Đã lưu vật tư"); setEditOpen(false); setEditingMaterial(null); editForm.resetFields(); await materials.load(); } catch (error) { message.error(error instanceof Error ? error.message : "Không thể lưu vật tư"); } finally { setSaving(false); } };
   const columns = [
     { title: "Tên vật tư", dataIndex: "name", width: 220 },
     { title: "Nhóm vật tư", dataIndex: "catalogGroup", width: 190, render: (group: Row) => group ? `${group.code} — ${group.name}` : "—" },
     { title: "Đơn vị tính", dataIndex: "unit", width: 130 },
-    { title: "Số lượng tồn", dataIndex: "quantity", width: 130 },
+    { title: "Tổng nhập", key: "totalQuantity", width: 110, render: (_: unknown, row: Row) => row.quantity + (row.usedQuantity ?? 0) },
+    { title: "Đã sử dụng", dataIndex: "usedQuantity", width: 120 },
+    { title: "Còn lại", dataIndex: "quantity", width: 100 },
     { title: "Vị trí lưu trữ", dataIndex: "storageLocation", width: 180 },
     { title: "Ghi chú", dataIndex: "note", width: 260 },
-    { title: "Thao tác", key: "actions", fixed: "right" as const, width: 120 },
+    { title: "Thao tác", key: "actions", fixed: "right" as const, width: 120, render: (_: unknown, row: Row) => <Button icon={<EditOutlined/>} onClick={() => openEdit(row)}>Chỉnh sửa</Button> },
   ];
   return <>
     <Heading eyebrow="THIẾT BỊ & VẬT TƯ / DANH SÁCH" title="Danh sách vật tư" subtitle="Theo dõi vật tư tiêu hao, số lượng tồn và vị trí lưu trữ." extra={<Button type="primary" icon={<PlusOutlined/>} onClick={() => { createForm.resetFields(); setCreateOpen(true); }}>Thêm vật tư</Button>}/>
     <ErrorNotice error={groups.error || materials.error}/>
     <Panel title="Vật tư" description={`${materials.meta?.total ?? 0} vật tư trong hệ thống`}>
       <div className="equipment-filters"><Input.Search allowClear placeholder="Tìm tên vật tư..." onSearch={(value) => { setSearch(value); setPage(1); }} style={{ width: 320 }}/><Select allowClear placeholder="Lọc theo nhóm vật tư" value={groupId} onChange={(value) => { setGroupId(value); setPage(1); }} style={{ width: 250 }} options={groups.data.map((group) => ({ value: group.id, label: `${group.code} — ${group.name}` }))}/><Button icon={<ReloadOutlined/>} onClick={() => void materials.load()} loading={materials.loading}>Làm mới</Button></div>
-      <Table rowKey="id" loading={materials.loading} columns={columns} dataSource={materials.data} scroll={{ x: 1150 }} pagination={{ current: materials.meta?.page, pageSize: materials.meta?.pageSize || pageSize, total: materials.meta?.total, showSizeChanger: true, pageSizeOptions: tablePageSizeOptions, hideOnSinglePage: true, onChange: (nextPage, nextPageSize) => { setPage(nextPage); setPageSize(nextPageSize); } }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có dữ liệu vật tư"/> }}/>
+      <Table rowKey="id" loading={materials.loading} columns={columns} dataSource={materials.data} scroll={{ x: 1330 }} pagination={{ current: materials.meta?.page, pageSize: materials.meta?.pageSize || pageSize, total: materials.meta?.total, showSizeChanger: true, pageSizeOptions: tablePageSizeOptions, hideOnSinglePage: true, onChange: (nextPage, nextPageSize) => { setPage(nextPage); setPageSize(nextPageSize); } }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có dữ liệu vật tư"/> }}/>
     </Panel>
     <Modal width={640} title="Thêm vật tư" open={createOpen} onCancel={() => !creating && setCreateOpen(false)} footer={[<Button key="cancel" disabled={creating} onClick={() => setCreateOpen(false)}>Hủy</Button>, <Button key="create" type="primary" loading={creating} onClick={() => createForm.submit()}>Thêm vật tư</Button>]} destroyOnHidden>
-      <Form form={createForm} layout="vertical" initialValues={{ unit: "cái", quantity: 0 }} onFinish={(values) => void createMaterial(values)}>
+      <Form form={createForm} onValuesChange={(changed, values) => syncMaterialStock(createForm, changed, values)} layout="vertical" initialValues={{ unit: "cái", quantity: 0, usedQuantity: 0, totalQuantity: 0 }} onFinish={(values) => void createMaterial(values)}>
         <div className="form-pair"><Form.Item name="name" label="Tên vật tư" rules={[{ required: true, whitespace: true, message: "Nhập tên vật tư" }]}><Input maxLength={200}/></Form.Item><Form.Item name="catalogGroupId" label="Nhóm vật tư" rules={[{ required: true, message: "Chọn nhóm vật tư" }]}><Select showSearch optionFilterProp="label" options={groups.data.map((group) => ({ value: group.id, label: `${group.code} — ${group.name}` }))}/></Form.Item></div>
-        <div className="form-pair"><Form.Item name="unit" label="Đơn vị tính"><Input maxLength={50}/></Form.Item><Form.Item name="quantity" label="Số lượng tồn"><InputNumber min={0} max={1000000} style={{ width: "100%" }}/></Form.Item></div>
+        <MaterialStockFields/>
         <Form.Item name="storageLocation" label="Vị trí lưu trữ"><Input maxLength={200}/></Form.Item><Form.Item name="note" label="Ghi chú"><Input.TextArea rows={3} maxLength={500}/></Form.Item>
+      </Form>
+    </Modal>
+    <Modal width={720} title={`Chỉnh sửa vật tư${editingMaterial ? ` — ${editingMaterial.name}` : ""}`} open={editOpen} onCancel={() => !saving && setEditOpen(false)} footer={[<Button key="cancel" disabled={saving} onClick={() => setEditOpen(false)}>Hủy</Button>, <Button key="save" type="primary" loading={saving} onClick={() => editForm.submit()}>Lưu thay đổi</Button>]} destroyOnHidden>
+      <Form form={editForm} onValuesChange={(changed, values) => syncMaterialStock(editForm, changed, values)} layout="vertical" onFinish={(values) => void updateMaterial(values)}>
+        <div className="form-pair"><Form.Item name="name" label="Tên vật tư" rules={[{ required: true, whitespace: true, message: "Nhập tên vật tư" }]}><Input maxLength={200}/></Form.Item><Form.Item name="catalogGroupId" label="Nhóm vật tư" rules={[{ required: true, message: "Chọn nhóm vật tư" }]}><Select showSearch optionFilterProp="label" options={groups.data.map((group) => ({ value: group.id, label: `${group.code} — ${group.name}` }))}/></Form.Item></div>
+        <MaterialStockFields/>
+        <Form.Item name="storageLocation" label="Vị trí lưu trữ"><Input maxLength={200}/></Form.Item><Form.Item name="note" label="Ghi chú"><Input.TextArea rows={3} maxLength={500}/></Form.Item>
+        <Form.Item name="images" label="Thêm ảnh vật tư" valuePropName="fileList" getValueFromEvent={(event) => Array.isArray(event) ? event : event?.fileList}><Upload multiple beforeUpload={() => false} accept="image/jpeg,image/png,image/webp,image/gif" listType="picture"><Button icon={<UploadOutlined/>}>Chọn ảnh</Button></Upload><div className="subline">JPEG, PNG, WebP hoặc GIF · tối đa 20 MB/ảnh</div></Form.Item>
       </Form>
     </Modal>
   </>;
