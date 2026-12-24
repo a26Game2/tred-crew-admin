@@ -6,8 +6,8 @@ import { getSession, query, request } from './api';
 import { refreshQuotationNotifications } from './quotation-notifications';
 import { downloadQuotationPdf } from './quotation-pdf';
 
-type PackageRow = { id: string; code: string; label: string; durationMinutes: number | null; price: number; isFeatured: boolean; sortOrder: number; enabled: boolean };
-type Storefront = { slug: string; categoryKey: string; publicName: string; kicker?: string; shortDescription: string; heroTitle?: string; heroAccent?: string; features: string[]; detail?: string; sortOrder: number; pricingConfig: unknown; schemaVersion: number; status: 'DRAFT' | 'PUBLISHED'; publishedAt?: string; updatedAt: string };
+type PackageRow = { offerPrice?: number | null; id: string; code: string; label: string; durationMinutes: number | null; price: number; isFeatured: boolean; sortOrder: number; enabled: boolean };
+type Storefront = { limitedPrinting?: boolean; slug: string; categoryKey: string; publicName: string; kicker?: string; shortDescription: string; heroTitle?: string; heroAccent?: string; features: string[]; detail?: string; sortOrder: number; pricingConfig: unknown; schemaVersion: number; status: 'DRAFT' | 'PUBLISHED'; publishedAt?: string; updatedAt: string };
 type ServiceConfig = { id: number; code: string; name: string; storefront: Storefront | null; packages: PackageRow[] };
 type QuoteItem = { id: string; label: string; amount: number };
 type QuoteDiscount = { code: string; name: string; type: 'PERCENT' | 'FIXED'; value: number; amount: number; freeShipping?: boolean; shippingDiscount?: number };
@@ -28,7 +28,7 @@ function QuotationServiceImage({ image, serviceName }: { image: ServiceImageRefe
   return <div className="quotation-service-image">{source ? <img src={source} alt={image.altText || serviceName} /> : <span>{serviceName}</span>}</div>;
 }
 type StaffingConfig = { supervisorPricePerHour: number; supportPricePerHour: number; femaleOnlyPrice: number };
-type PhotoboothPackageConfig = { hours: number; photos: number; enabled: boolean };
+type PhotoboothPackageConfig = { hours: number; photos: number; note?: string; enabled: boolean };
 type PricingConfig = Record<string, unknown> & { type?: string; regionPolicy?: RegionPolicy; optionalAddOn?: OptionalAddOn; staffing?: StaffingConfig; supervisionPricePerHour?: number; photoPricePerImage?: number; packages?: PhotoboothPackageConfig[] };
 
 const vnd = (value?: number | null) => new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 0 }).format(value || 0);
@@ -86,7 +86,64 @@ export function ServicePublicationPanel({ serviceId, onConfigure, onChanged }: {
   </Card>;
 }
 
-export function ServicePricingContent({ serviceId, serviceName, onChanged }: { serviceId: number; serviceName: string; onChanged?: () => void }) {
+export function ShowPriceSettings({serviceId}: {serviceId:number}) {
+  const {data,loading,error,load} = useServiceConfig(serviceId);
+  const {message} = App.useApp();
+  const [saving,setSaving] = useState(false);
+  const admin = getSession()?.user.role === 'ADMIN';
+  useEffect(()=>{setLimited(!!data?.storefront?.limitedPrinting);setDraft({});},[data]);
+  const [limited,setLimited] = useState(false);
+  const [draft,setDraft] = useState<Record<string,{price?:number|null;offer?:number|null}>>({});
+  if (loading) return <Spin/>;
+  if (error) return <Alert type="error" message={error}/>;
+  if (data?.storefront?.categoryKey !== 'photobooth') return <Empty description="Chỉ áp dụng cho Photobooth"/>;
+  const packs = data.packages.filter(p=>p.code.startsWith('show-'));
+  const current = (p:PackageRow) => ({price:p.price,offer:p.offerPrice??null,...draft[p.id]});
+  const save = async () => {
+    const prices = packs.filter(p=>draft[p.id]).map(p=>({id:p.id,price:current(p).price,offerPrice:current(p).offer}));
+    if (prices.some(p=>!p.price || p.price<1 || (p.offerPrice!=null && (p.offerPrice<1 || p.offerPrice<=p.price)))) {
+      message.error('Nhập giá gốc dương. Giá cũ phải cao hơn giá gốc hoặc để trống.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await request('/quotation/service-items/'+serviceId+'/show-prices',{method:'PUT',body:{limited,prices}});
+      message.success('Đã lưu chế độ in và giá bán');
+      await load();
+    } catch(e) {message.error(e instanceof Error?e.message:'Không thể lưu giá');}
+    finally {setSaving(false);}
+  };
+  const field = (key:'price'|'offer') => (_:unknown,p:PackageRow) =>
+    <InputNumber<number> min={key==='price'?1:0} precision={0} step={50000} placeholder="Chưa đặt"
+      style={{width:'100%'}} disabled={saving||!admin} value={current(p)[key]}
+      onChange={value=>setDraft(old=>({...old,[p.id]:{...old[p.id],[key]:value}}))}/>;
+  return <section className="service-tab-section package-section">
+    <Space direction="vertical" size="middle" style={{width:'100%'}}>
+      <Typography.Text type="secondary">Báo giá và giỏ hàng luôn tính theo giá gốc. Giá offer là giá cũ được gạch ngang. Để trống nếu không giảm giá.</Typography.Text>
+      <Radio.Group disabled={saving||!admin} optionType="button" buttonStyle="solid" value={limited} onChange={e=>setLimited(e.target.value)}>
+        <Radio.Button value={true}>In giới hạn</Radio.Button><Radio.Button value={false}>In không giới hạn</Radio.Button>
+      </Radio.Group>
+      {limited ? <Alert message="Giữ bảng giá cũ trong tab Gói giá."/> : <>
+      <b>25 giây/ảnh · Đã bao gồm nhân sự vận hành</b>
+      <Table rowKey="id" dataSource={packs} pagination={false} columns={[
+        {title:'Thời lượng',dataIndex:'label'},
+        {title:'Giá gốc (₫)',render:field('price')},
+        {title:'Giá cũ / offer (₫)',render:field('offer')},
+        {title:'Khách thấy',render:(_,p:PackageRow)=>{
+          const {price,offer}=current(p);
+          if (!price) return <Typography.Text type="danger">Nhập giá gốc</Typography.Text>;
+          if (!offer) return price.toLocaleString('vi-VN')+' ₫';
+          if (offer<=price) return <Typography.Text type="danger">Cần cao hơn giá gốc</Typography.Text>;
+          return <><s>{offer.toLocaleString('vi-VN')} ₫</s> <Tag color="red">−{Math.round(100*(1-price/offer))}%</Tag><br/><b>{price.toLocaleString('vi-VN')} ₫</b></>;
+        }}
+      ]}/></>}
+      {admin && <div style={{display:'flex',justifyContent:'flex-end'}}><Button type="primary" icon={<SaveOutlined/>} loading={saving} onClick={save}>Lưu thay đổi</Button></div>}
+    </Space>
+  </section>;
+}
+
+export function ServicePricingContent({ section, serviceId, serviceName, onChanged }: { section: "content" | "pricing"; serviceId: number; serviceName: string; onChanged?: () => void }) {
+  const contentOnly = section === "content";
   const { message } = App.useApp();
   const config = useServiceConfig(serviceId);
   const [form] = Form.useForm();
@@ -102,7 +159,7 @@ export function ServicePricingContent({ serviceId, serviceName, onChanged }: { s
     if (current) {
       const pricingConfig = current.pricingConfig as PricingConfig;
       const staffing = staffingFrom(pricingConfig);
-      form.setFieldsValue({ ...current, ...(pricingConfig.regionPolicy || defaultRegionPolicy(current.categoryKey)), ...staffing, optionalAddOnEnabled: !!pricingConfig.optionalAddOn, optionalAddOnLabel: pricingConfig.optionalAddOn?.label || 'Dựng video lời chúc phát trong tiệc', optionalAddOnPrice: pricingConfig.optionalAddOn?.price ?? 800000, photoPricePerImage: pricingConfig.photoPricePerImage ?? 10000, photoPackages: pricingConfig.packages || [{ hours: 1, photos: 150, enabled: true }, { hours: 2, photos: 250, enabled: true }, { hours: 4, photos: 400, enabled: true }], featuresText: current.features.join('\n'), pricingJson: pricingJsonForEditor(pricingConfig) });
+      form.setFieldsValue({ ...current, ...(pricingConfig.regionPolicy || defaultRegionPolicy(current.categoryKey)), ...staffing, optionalAddOnEnabled: !!pricingConfig.optionalAddOn, optionalAddOnLabel: pricingConfig.optionalAddOn?.label || 'Dựng video lời chúc phát trong tiệc', optionalAddOnPrice: pricingConfig.optionalAddOn?.price ?? 800000, photoPricePerImage: pricingConfig.photoPricePerImage ?? 10000, photoPackages: (pricingConfig.packages || [{ hours: 1, photos: 150, enabled: true }, { hours: 2, photos: 250, enabled: true }, { hours: 4, photos: 400, enabled: true }]).map((pack: PhotoboothPackageConfig) => ({ ...pack, note: pack.note ?? 'Nhân viên · Khung ảnh · QR tải ảnh · Vận chuyển' })), featuresText: current.features.join('\n'), pricingJson: pricingJsonForEditor(pricingConfig) });
     } else {
       const categoryKey = 'photobooth';
       const pricingConfig = defaultPricing[categoryKey] as PricingConfig;
@@ -112,31 +169,60 @@ export function ServicePricingContent({ serviceId, serviceName, onChanged }: { s
   const save = async (values: Record<string, unknown>) => {
     setSaving(true);
     try {
+      // The PUT endpoint replaces both sections. Merge only the active form into the latest record.
+      const current = (await request<ServiceConfig>(`/quotation/service-items/${serviceId}/storefront`)).data.storefront;
+      if (contentOnly) {
+        const category = String(values.categoryKey);
+        const sameCategory = current?.categoryKey === category;
+        if (current && current.categoryKey !== config.data?.storefront?.categoryKey) throw new Error('Nhóm đã thay đổi. Vui lòng mở lại chi tiết.');
+        if (current && !sameCategory) {
+          const confirmed = await new Promise<boolean>(resolve => Modal.confirm({
+            title: 'Đổi nhóm hiển thị?', content: 'Cấu hình giá sẽ chuyển về mặc định của nhóm mới.',
+            okText: 'Đổi nhóm', cancelText: 'Hủy', onOk: () => resolve(true), onCancel: () => resolve(false),
+          }));
+          if (!confirmed) return;
+        }
+        const pricingConfig = sameCategory ? current?.pricingConfig : defaultPricing[category];
+        const features = String(values.featuresText || '').split('\n').map(v=>v.trim()).filter(Boolean);
+        await request(`/quotation/service-items/${serviceId}/storefront`, { method: 'PUT', body: { ...values, features, pricingConfig } });
+        message.success('Đã lưu nội dung hiển thị');
+        await config.load();
+        onChanged?.();
+        return;
+      }
+      if (!current || current.categoryKey !== values.categoryKey) throw new Error('Nhóm dịch vụ đã thay đổi. Vui lòng mở lại chi tiết.');
       const pricingConfig = JSON.parse(String(values.pricingJson)) as PricingConfig;
       pricingConfig.staffing = { supervisorPricePerHour: ['experience', 'booth360', 'glambot'].includes(pricingConfig.type ?? '') ? 0 : Number(values.supervisorPricePerHour), supportPricePerHour: Number(values.supportPricePerHour), femaleOnlyPrice: Number(values.femaleOnlyPrice) };
-      if (pricingConfig.type === 'photobooth') { pricingConfig.photoPricePerImage = Number(values.photoPricePerImage || 10000); pricingConfig.packages = (values.photoPackages as PhotoboothPackageConfig[]).map((item) => ({ hours: Number(item.hours), photos: Number(item.photos), enabled: Boolean(item.enabled) })); }
+      if (pricingConfig.type === 'photobooth') { pricingConfig.photoPricePerImage = Number(values.photoPricePerImage || 10000); pricingConfig.packages = (values.photoPackages as PhotoboothPackageConfig[]).map((item) => ({ hours: Number(item.hours), photos: Number(item.photos), note: item.note?.trim(), enabled: Boolean(item.enabled) })); }
       delete pricingConfig.supervisionPricePerHour;
       pricingConfig.regionPolicy = { defaultRegionId: values.defaultRegionId as OfficialRegionId, otherMode: values.otherMode as OtherRegionMode, referenceRegionId: values.referenceRegionId as OfficialRegionId, otherMessage: String(values.otherMessage) };
       if (values.categoryKey === 'experience' && values.optionalAddOnEnabled) pricingConfig.optionalAddOn = { label: String(values.optionalAddOnLabel), price: Number(values.optionalAddOnPrice) };
       else delete pricingConfig.optionalAddOn;
-      await request(`/quotation/service-items/${serviceId}/storefront`, { method: 'PUT', body: { ...values, pricingConfig, pricingJson: undefined, featuresText: undefined, defaultRegionId: undefined, otherMode: undefined, referenceRegionId: undefined, otherMessage: undefined, optionalAddOnEnabled: undefined, optionalAddOnLabel: undefined, optionalAddOnPrice: undefined, supervisorPricePerHour: undefined, supportPricePerHour: undefined, femaleOnlyPrice: undefined, features: String(values.featuresText || '').split('\n').map(value => value.trim()).filter(Boolean) } });
-      message.success('Đã lưu nội dung và cấu hình giá'); await config.load(); onChanged?.();
+      await request(`/quotation/service-items/${serviceId}/storefront`, { method: 'PUT', body: { ...current, pricingConfig } });
+      message.success('Đã lưu cấu hình giá'); await config.load(); onChanged?.();
     } catch (reason) { message.error(reason instanceof SyntaxError ? 'Cấu hình giá nâng cao không phải JSON hợp lệ' : reason instanceof Error ? reason.message : 'Không thể lưu cấu hình'); }
     finally { setSaving(false); }
   };
   const openPackage = (item?: PackageRow) => { setEditingPackage(item || null); packageForm.setFieldsValue(item || { durationMinutes: 120, price: 0, sortOrder: config.data?.packages.length || 0, enabled: true, isFeatured: false }); setPackageOpen(true); };
   const savePackage = async (values: Record<string, unknown>) => { try { await request(`/quotation/service-items/${serviceId}/packages${editingPackage ? `/${editingPackage.id}` : ''}`, { method: editingPackage ? 'PATCH' : 'POST', body: values }); message.success('Đã lưu gói giá'); setPackageOpen(false); await config.load(); onChanged?.(); } catch (reason) { message.error(reason instanceof Error ? reason.message : 'Không thể lưu gói giá'); } };
   if (config.loading) return <div className="modal-loading"><Spin/></div>;
-  return <div className="pricing-content-layout">{config.error && <Alert type="error" showIcon message={config.error}/>}<Form form={form} layout="vertical" disabled={!isAdmin} onFinish={save} onValuesChange={(changed) => { if (changed.categoryKey) { const categoryKey = String(changed.categoryKey); const pricingConfig = defaultPricing[categoryKey] as PricingConfig; form.setFieldsValue({ pricingJson: pricingJsonForEditor(pricingConfig), ...staffingFrom(pricingConfig), ...defaultRegionPolicy(categoryKey) }); } }}>
-    <section className="service-tab-section"><div className="service-detail-heading"><div><h3>Nội dung hiển thị</h3><p>Thông tin khách hàng nhìn thấy khi chọn dịch vụ.</p></div></div><div className="form-pair"><Form.Item name="categoryKey" label="Nhóm hiển thị" rules={[{ required: true }]}><Select options={[{ value: 'photobooth', label: 'Photobooth' }, { value: 'experience', label: 'Experience Booth' }, { value: 'booth360', label: 'Booth 360' }, { value: 'glambot', label: 'Glambot' }]}/></Form.Item><Form.Item name="slug" label="Slug" rules={[{ required: true }, { pattern: /^[a-z0-9]+(?:-[a-z0-9]+)*$/, message: 'Chỉ dùng chữ thường, số và dấu gạch ngang' }]}><Input/></Form.Item></div><div className="form-pair"><Form.Item name="publicName" label="Tên public" rules={[{ required: true }]}><Input/></Form.Item><Form.Item name="kicker" label="Kicker"><Input/></Form.Item></div><Form.Item name="shortDescription" label="Mô tả ngắn" rules={[{ required: true }]}><Input.TextArea rows={2}/></Form.Item><div className="form-pair"><Form.Item name="heroTitle" label="Hero title"><Input/></Form.Item><Form.Item name="heroAccent" label="Hero accent"><Input/></Form.Item></div><Form.Item name="featuresText" label="Điểm nổi bật (mỗi dòng một mục)"><Input.TextArea rows={4}/></Form.Item><Form.Item name="detail" label="Chi tiết"><Input.TextArea rows={3}/></Form.Item><div className="form-pair"><Form.Item name="sortOrder" label="Thứ tự"><InputNumber min={0} style={{ width: '100%' }}/></Form.Item><Form.Item name="schemaVersion" label="Schema version"><InputNumber min={1} style={{ width: '100%' }}/></Form.Item></div></section>
+  if (!contentOnly && !config.data?.storefront) return <Alert type="info" message={config.error || 'Hãy lưu Nội dung hiển thị trước khi thiết lập gói giá.'}/>;
+  return <div className="pricing-content-layout">
+  {!contentOnly && <section className="service-tab-section package-section"><div className="service-detail-heading"><div><h3>Gói giá</h3><p>Các lựa chọn thời lượng và giá bán của dịch vụ.</p></div>{isAdmin && <Button type="primary" icon={<PlusOutlined/>} onClick={() => openPackage()}>Thêm gói</Button>}</div><Table rowKey="id" dataSource={config.data?.packages || []} pagination={false} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có gói giá"/> }} columns={[{ title: 'Code', dataIndex: 'code' }, { title: 'Tên gói', dataIndex: 'label' }, { title: 'Thời lượng', dataIndex: 'durationMinutes', render: value => value ? `${value} phút` : '—' }, { title: 'Giá', dataIndex: 'price', render: (value, row) => row.isFeatured ? <Space direction="vertical" size={2}><Typography.Text strong style={{color:'#bd1e2f',fontSize:17}}>{vnd(value)}</Typography.Text><Tag color="red">Nổi bật</Tag></Space> : vnd(value) }, { title: 'Trạng thái', render: (_, row) => <Space><Tag color={row.enabled ? 'green' : 'default'}>{row.enabled ? 'Đang bán' : 'Tạm ẩn'}</Tag></Space> }, { title: '', render: (_, row) => isAdmin && <Space><Button type="text" icon={<EditOutlined/>} onClick={() => openPackage(row)}/><Popconfirm title="Xóa gói này?" onConfirm={async () => { await request(`/quotation/service-items/${serviceId}/packages/${row.id}`, { method: 'DELETE' }); await config.load(); onChanged?.(); }}><Button type="text" danger icon={<DeleteOutlined/>}/></Popconfirm></Space> }]}/></section>}
+  {config.error && <Alert type="error" showIcon message={config.error}/>}<Form form={form} layout="vertical" disabled={!isAdmin} onFinish={save}>
+    {contentOnly ? <><section className="service-tab-section"><div className="service-detail-heading"><div><h3>Nội dung hiển thị</h3><p>Thông tin khách hàng nhìn thấy khi chọn dịch vụ.</p></div></div><div className="form-pair"><Form.Item name="categoryKey" label="Nhóm hiển thị" rules={[{ required: true }]}><Select options={[{ value: 'photobooth', label: 'Photobooth' }, { value: 'experience', label: 'Experience Booth' }, { value: 'booth360', label: 'Booth 360' }, { value: 'glambot', label: 'Glambot' }]}/></Form.Item><Form.Item name="slug" label="Slug" rules={[{ required: true }, { pattern: /^[a-z0-9]+(?:-[a-z0-9]+)*$/, message: 'Chỉ dùng chữ thường, số và dấu gạch ngang' }]}><Input/></Form.Item></div><div className="form-pair"><Form.Item name="publicName" label="Tên public" rules={[{ required: true }]}><Input/></Form.Item><Form.Item name="kicker" label="Kicker"><Input/></Form.Item></div><Form.Item name="shortDescription" label="Mô tả ngắn" rules={[{ required: true }]}><Input.TextArea rows={2}/></Form.Item><div className="form-pair"><Form.Item name="heroTitle" label="Hero title"><Input/></Form.Item><Form.Item name="heroAccent" label="Hero accent"><Input/></Form.Item></div><Form.Item name="featuresText" label="Điểm nổi bật (mỗi dòng một mục)"><Input.TextArea rows={4}/></Form.Item><Form.Item name="detail" label="Chi tiết"><Input.TextArea rows={3}/></Form.Item><div className="form-pair"><Form.Item name="sortOrder" label="Thứ tự"><InputNumber min={0} style={{ width: '100%' }}/></Form.Item><Form.Item name="schemaVersion" label="Schema version"><InputNumber min={1} style={{ width: '100%' }}/></Form.Item></div></section>
+      {isAdmin && <Button type="primary" htmlType="submit" icon={<SaveOutlined/>} loading={saving}>Lưu nội dung</Button>}
+    </> : <>
+    <Form.Item hidden name="categoryKey"><Input/></Form.Item>
     <Card className="region-policy-card" title="Khu vực áp dụng giá" size="small"><Typography.Paragraph type="secondary">Ba khu vực có giá chính thức. Khu vực khác có thể dùng giá tham khảo hoặc yêu cầu liên hệ.</Typography.Paragraph><div className="official-region-grid">{officialRegions.map(region => <div className="official-region" key={region.id}><span>{region.label}</span><Tag color="green">Giá chính thức</Tag></div>)}</div><div className="form-pair region-policy-fields"><Form.Item name="defaultRegionId" label="Khu vực mặc định" rules={[{ required: true }]}><Select options={officialRegions.map(region => ({ value: region.id, label: region.label }))}/></Form.Item><Form.Item name="otherMode" label="Khu vực khác" rules={[{ required: true }]}><Radio.Group optionType="button" buttonStyle="solid" options={[{ value: 'REFERENCE', label: 'Giá tham khảo' }, { value: 'CONTACT_ONLY', label: 'Chỉ liên hệ' }]}/></Form.Item></div><Form.Item noStyle shouldUpdate={(before, after) => before.otherMode !== after.otherMode}>{({ getFieldValue }) => getFieldValue('otherMode') === 'REFERENCE' ? <Form.Item name="referenceRegionId" label="Lấy giá tham khảo từ" rules={[{ required: true }]}><Select options={officialRegions.map(region => ({ value: region.id, label: region.label }))}/></Form.Item> : null}</Form.Item><Form.Item name="otherMessage" label="Thông báo cho khu vực khác" rules={[{ required: true }, { max: 500 }]}><Input.TextArea rows={3} showCount maxLength={500}/></Form.Item></Card>
     <Form.Item noStyle shouldUpdate={(before, after) => before.categoryKey !== after.categoryKey || before.optionalAddOnEnabled !== after.optionalAddOnEnabled}>{({ getFieldValue }) => getFieldValue('categoryKey') === 'experience' ? <Card className="region-policy-card" title="Dịch vụ thêm" size="small"><Typography.Paragraph type="secondary">Bật để khách có lựa chọn Có/Không. Mặc định phía khách luôn là Không.</Typography.Paragraph><Form.Item name="optionalAddOnEnabled" valuePropName="checked"><Checkbox>Hiển thị lựa chọn dịch vụ thêm</Checkbox></Form.Item>{getFieldValue('optionalAddOnEnabled') ? <div className="form-pair"><Form.Item name="optionalAddOnLabel" label="Tên dịch vụ thêm" rules={[{ required: true }, { max: 200 }]}><Input/></Form.Item><Form.Item name="optionalAddOnPrice" label="Giá cộng thêm" rules={[{ required: true }]}><InputNumber min={0} step={100000} addonAfter="đ" style={{ width: '100%' }}/></Form.Item></div> : null}</Card> : null}</Form.Item>
-    <Form.Item noStyle shouldUpdate={(before, after) => before.categoryKey !== after.categoryKey}>{({ getFieldValue }) => getFieldValue('categoryKey') === 'photobooth' ? <Card className="region-policy-card" title="Bảng giá Photobooth" size="small"><Typography.Paragraph type="secondary">Giá gói gồm thuê máy + nhân sự vận hành + số ảnh × đơn giá in. Có thể bật/tắt từng mốc 1 giờ, 2 giờ, 4 giờ.</Typography.Paragraph><Form.Item name="photoPricePerImage" label="Đơn giá mỗi ảnh" rules={[{ required: true }]}><InputNumber min={0} step={1000} addonAfter="đ/ảnh" style={{ width: 240 }}/></Form.Item><Form.List name="photoPackages">{(fields, { add, remove }) => <div className="photo-package-list">{fields.map((field) => <div className="photo-package-row" key={field.key}><Form.Item name={[field.name, 'hours']} label="Thời lượng" rules={[{ required: true }]}><InputNumber min={1} max={24} addonAfter="giờ" /></Form.Item><Form.Item name={[field.name, 'photos']} label="Số ảnh" rules={[{ required: true }]}><InputNumber min={1} step={50} addonAfter="ảnh" /></Form.Item><Form.Item name={[field.name, 'enabled']} valuePropName="checked"><Checkbox>Bật</Checkbox></Form.Item><Button danger onClick={() => remove(field.name)}>Xóa</Button></div>)}<Button onClick={() => add({ hours: 1, photos: 150, enabled: true })}>Thêm mốc giá</Button></div>}</Form.List></Card> : null}</Form.Item>
+    <Form.Item noStyle shouldUpdate={(before, after) => before.categoryKey !== after.categoryKey}>{({ getFieldValue }) => getFieldValue('categoryKey') === 'photobooth' ? <Card className="region-policy-card" title="In giới hạn · Bảng giá cũ" size="small"><Typography.Paragraph type="secondary">Giá gói gồm thuê máy + nhân sự vận hành + số ảnh × đơn giá in. Có thể bật/tắt từng mốc 1 giờ, 2 giờ, 4 giờ.</Typography.Paragraph><Form.Item name="photoPricePerImage" label="Đơn giá mỗi ảnh" rules={[{ required: true }]}><InputNumber min={0} step={1000} addonAfter="đ/ảnh" style={{ width: 240 }}/></Form.Item><Form.List name="photoPackages">{(fields, { add, remove }) => <div className="photo-package-list">{fields.map((field) => <div className="photo-package-row" key={field.key}><Form.Item name={[field.name, 'hours']} label="Thời lượng" rules={[{ required: true }]}><InputNumber min={1} max={24} addonAfter="giờ" /></Form.Item><Form.Item name={[field.name, 'photos']} label="Số ảnh" rules={[{ required: true }]}><InputNumber min={1} step={50} addonAfter="ảnh" /></Form.Item><Form.Item name={[field.name, 'enabled']} valuePropName="checked"><Checkbox>Bật</Checkbox></Form.Item><Button danger onClick={() => remove(field.name)}>Xóa</Button><Form.Item style={{ gridColumn: '1 / -1' }} name={[field.name, 'note']} label="Ghi chú trên bảng giá"><Input.TextArea maxLength={300} showCount autoSize={{ minRows: 1, maxRows: 4 }} /></Form.Item></div>)}<Button onClick={() => add({ note: 'Nhân viên · Khung ảnh · QR tải ảnh · Vận chuyển', hours: 1, photos: 150, enabled: true })}>Thêm mốc giá</Button></div>}</Form.List></Card> : null}</Form.Item>
     <Card className="region-policy-card" title="Chi phí nhân sự" size="small"><Typography.Paragraph type="secondary">Experience, Booth 360 và Glambot không tính phí giám sát / vận hành riêng. Photobooth tính 1 người. Hướng dẫn được nhân theo số lượng khách chọn. Full nữ là phụ thu cố định cho mỗi báo giá.</Typography.Paragraph><div className="form-pair"><Form.Item name="supervisorPricePerHour" label={hasNoSupervisionCharge ? "Giám sát / vận hành (không áp dụng)" : "Giám sát / vận hành"} rules={[{ required: true, message: 'Nhập giá giám sát / vận hành' }]}><InputNumber disabled={hasNoSupervisionCharge} min={0} precision={0} step={50000} addonAfter="đ/giờ" style={{ width: '100%' }}/></Form.Item><Form.Item name="supportPricePerHour" label="Hướng dẫn" rules={[{ required: true, message: 'Nhập giá hướng dẫn' }]}><InputNumber min={0} precision={0} step={50000} addonAfter="đ/giờ" style={{ width: '100%' }}/></Form.Item></div><Form.Item name="femaleOnlyPrice" label="Phụ thu Full nữ" rules={[{ required: true, message: 'Nhập phụ thu Full nữ' }]}><InputNumber min={0} precision={0} step={50000} addonAfter="đ/lần" style={{ width: '100%' }}/></Form.Item></Card>
-    <Form.Item name="pricingJson" label="Cấu hình giá nâng cao (JSON)" extra="Chính sách khu vực và dịch vụ thêm được ghép tự động khi lưu." rules={[{ required: true }]}><Input.TextArea rows={14} style={{ fontFamily: 'monospace' }}/></Form.Item>{isAdmin && <Button type="primary" htmlType="submit" icon={<SaveOutlined/>} loading={saving}>Lưu nội dung & giá</Button>}
+    <Form.Item name="pricingJson" label="Cấu hình giá nâng cao (JSON)" extra="Chính sách khu vực và dịch vụ thêm được ghép tự động khi lưu." rules={[{ required: true }]}><Input.TextArea rows={14} style={{ fontFamily: 'monospace' }}/></Form.Item>{isAdmin && <Button type="primary" htmlType="submit" icon={<SaveOutlined/>} loading={saving}>Lưu cấu hình giá</Button>}
+    </>}
   </Form>
-  <section className="service-tab-section package-section"><div className="service-detail-heading"><div><h3>Gói giá</h3><p>Các lựa chọn thời lượng và giá bán của dịch vụ.</p></div>{isAdmin && <Button type="primary" icon={<PlusOutlined/>} onClick={() => openPackage()}>Thêm gói</Button>}</div><Table rowKey="id" dataSource={config.data?.packages || []} pagination={false} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có gói giá"/> }} columns={[{ title: 'Code', dataIndex: 'code' }, { title: 'Tên gói', dataIndex: 'label' }, { title: 'Thời lượng', dataIndex: 'durationMinutes', render: value => value ? `${value} phút` : '—' }, { title: 'Giá', dataIndex: 'price', render: vnd }, { title: 'Trạng thái', render: (_, row) => <Space>{row.isFeatured && <Tag color="red">Nổi bật</Tag>}<Tag color={row.enabled ? 'green' : 'default'}>{row.enabled ? 'Đang bán' : 'Tạm ẩn'}</Tag></Space> }, { title: '', render: (_, row) => isAdmin && <Space><Button type="text" icon={<EditOutlined/>} onClick={() => openPackage(row)}/><Popconfirm title="Xóa gói này?" onConfirm={async () => { await request(`/quotation/service-items/${serviceId}/packages/${row.id}`, { method: 'DELETE' }); await config.load(); onChanged?.(); }}><Button type="text" danger icon={<DeleteOutlined/>}/></Popconfirm></Space> }]}/></section>
-  <Modal title={editingPackage ? 'Sửa gói giá' : 'Thêm gói giá'} open={packageOpen} onCancel={() => setPackageOpen(false)} onOk={() => packageForm.submit()} destroyOnHidden><Form form={packageForm} layout="vertical" onFinish={savePackage}><div className="form-pair"><Form.Item name="code" label="Code" rules={[{ required: true }, { pattern: /^[a-z0-9]+(?:-[a-z0-9]+)*$/ }]}><Input disabled={!!editingPackage}/></Form.Item><Form.Item name="label" label="Tên gói" rules={[{ required: true }]}><Input/></Form.Item></div><div className="form-pair"><Form.Item name="durationMinutes" label="Thời lượng (phút)"><InputNumber min={1} style={{ width: '100%' }}/></Form.Item><Form.Item name="price" label="Giá bán" rules={[{ required: true }]}><InputNumber min={0} step={100000} style={{ width: '100%' }}/></Form.Item></div><div className="form-pair"><Form.Item name="sortOrder" label="Thứ tự"><InputNumber min={0} style={{ width: '100%' }}/></Form.Item><Space><Form.Item name="isFeatured" valuePropName="checked"><Checkbox>Nổi bật</Checkbox></Form.Item><Form.Item name="enabled" valuePropName="checked"><Checkbox>Đang bán</Checkbox></Form.Item></Space></div></Form></Modal>
+
+  {!contentOnly && <Modal title={editingPackage ? 'Sửa gói giá' : 'Thêm gói giá'} open={packageOpen} onCancel={() => setPackageOpen(false)} onOk={() => packageForm.submit()} destroyOnHidden><Form form={packageForm} layout="vertical" onFinish={savePackage}><div className="form-pair"><Form.Item name="code" label="Code" rules={[{ required: true }, { pattern: /^[a-z0-9]+(?:-[a-z0-9]+)*$/ }]}><Input disabled={!!editingPackage}/></Form.Item><Form.Item name="label" label="Tên gói" rules={[{ required: true }]}><Input/></Form.Item></div><div className="form-pair"><Form.Item name="durationMinutes" label="Thời lượng (phút)"><InputNumber min={1} style={{ width: '100%' }}/></Form.Item><Form.Item name="price" label="Giá bán" rules={[{ required: true }]}><InputNumber min={0} step={100000} style={{ width: '100%' }}/></Form.Item></div><div className="form-pair"><Form.Item name="sortOrder" label="Thứ tự"><InputNumber min={0} style={{ width: '100%' }}/></Form.Item><Space><Form.Item name="isFeatured" valuePropName="checked"><Checkbox>Nổi bật</Checkbox></Form.Item><Form.Item name="enabled" valuePropName="checked"><Checkbox>Đang bán</Checkbox></Form.Item></Space></div></Form></Modal>}
   </div>;
 }
 

@@ -1,0 +1,33 @@
+.attendance-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #f1f4f8;
+  color: #54647a;
+  font-size: 14px;
+  cursor: pointer;
+}
+.attendance-day {
+  color: #99a5b6;
+  background: transparent;
+  font-size: 11px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .attendance-day:not(:hover):not(:focus-visible) .anticon { display: none; }
+  .attendance-day:not(:hover):not(:focus-visible)::before {
+    content: "";
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: #c2cbd7;
+  }
+}
+.attendance-icon:hover, .attendance-icon:focus-visible {
+  color: #c51629;
+  background: #ffedf0;
+}
